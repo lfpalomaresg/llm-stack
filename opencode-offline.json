@@ -1,0 +1,58 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "llm-stack/local-general",
+  "mcp": {
+    "github": {
+      "enabled": false
+    },
+    "claude_workspace": {
+      "enabled": false
+    },
+    "context7": {
+      "enabled": false
+    },
+    "playwright": {
+      "enabled": false
+    },
+    "local-models": {
+      "enabled": false
+    },
+    "rea": {
+      "enabled": false
+    }
+  },
+  "agent": {
+    "explorador": {
+      "disable": true
+    },
+    "worker": {
+      "disable": true
+    },
+    "revisor": {
+      "disable": true
+    },
+    "escalador": {
+      "disable": true
+    },
+    "dpsk": {
+      "disable": true
+    },
+    "lab": {
+      "disable": true
+    },
+    "josiefied": {
+      "disable": true
+    },
+    "rea": {
+      "disable": true
+    }
+  },
+  "instructions": [
+    "/Users/pifanmac/llm-stack/OPENCODE-OFFLINE.md"
+  ],
+  "permission": {
+    "webfetch": "deny",
+    "websearch": "deny",
+    "codesearch": "deny"
+  }
+}

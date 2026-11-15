@@ -1,0 +1,13 @@
+#!/bin/zsh
+# opencode SIN NUBE (15/11/2026, plan autonomía local F1). Primario Nex local, 0 MCP, solo @nexn2,
+# herramientas web (webfetch/websearch/codesearch) denegadas. Límite honesto: `bash` conserva la red
+# del sistema; el aislamiento total lo da el escenario real (wifi apagada), no este lanzador.
+# Requiere el modo offline del stack (Nex residente + LiteLLM solo local): stack.sh offline.
+# Regla del sistema: local = tareas ACOTADAS (< 32k, pocas vueltas); nada de bucles largos.
+# Ojo: `opencode run` sin terminal espera la entrada estándar; en scripts, añadir </dev/null.
+if [[ "$(~/llm-stack/stack.sh modo 2>/dev/null | cut -d' ' -f1)" != "offline" ]]; then
+  echo "⛔ El stack no está en modo offline. Actívalo antes: ~/llm-stack/stack.sh offline" >&2
+  exit 1
+fi
+export OPENCODE_CONFIG=~/llm-stack/opencode-offline.json
+exec opencode "$@"

@@ -36,3 +36,7 @@ stint-logs/
 # Bancos de modelos: imágenes regenerables y código escrito por los modelos (04/11)
 bench-minimax/nov/imagenes/
 bench-minimax/agente/runs/
+
+# Modo OFFLINE (15/11/2026): config generada por gen-litellm-offline.py y marcador de estado local
+litellm.offline.yaml
+.modo-offline

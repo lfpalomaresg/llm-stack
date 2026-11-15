@@ -1,6 +1,6 @@
 #!/bin/zsh
 # LLM Stack v5.6 — control del stack local
-# Uso: stack.sh start | stop | code | general | agente | ligero | voz | voz-stop | status | daemon
+# Uso: stack.sh start | stop | code | general | agente | ligero | voz | voz-stop | offline | online | modo | status | daemon
 #      Variables: FORCE=1 → permite desalojar un grande en uso (uso consciente)
 #
 # Perfiles (nunca 2 grandes a la vez — regla anti-cuelgue):
@@ -23,10 +23,53 @@
 #  · verifica que la carga funcionó antes de cantar éxito — IMPORTANTE.
 #  · pkill acotado al proceso propio por PID — IMPORTANTE.
 
-LITELLM=~/llm-stack/.venv/bin/litellm
-CFG=~/llm-stack/litellm.config.yaml
-LOG=~/llm-stack/litellm.log
-PIDFILE=~/llm-stack/litellm.pid
+LITELLM="${LLM_STACK_LITELLM:-$HOME/llm-stack/.venv/bin/litellm}"   # override solo para tests
+CFG_ONLINE=~/llm-stack/litellm.config.yaml
+# MODO OFFLINE (15/11/2026, plan autonomía local F1): sin internet ni nube. El marcador elige la
+# config de LiteLLM al arrancar (también bajo el LaunchAgent/KeepAlive, que relee esto en cada
+# reinicio). litellm.offline.yaml la genera gen-litellm-offline.py (solo alias de LM Studio).
+# Overrides LLM_STACK_* solo para tests. Test: zsh ~/llm-stack/test-perfil-offline.sh
+OFFLINE_FLAG="${LLM_STACK_OFFLINE_FLAG:-$HOME/llm-stack/.modo-offline}"
+CFG_OFFLINE="${LLM_STACK_CFG_OFFLINE:-$HOME/llm-stack/litellm.offline.yaml}"
+GEN_OFFLINE="${LLM_STACK_GEN_OFFLINE:-$HOME/llm-stack/gen-litellm-offline.py}"
+LAUNCHD_LABEL="com.luisfran.llm-stack"
+LITELLM_URL="${LLM_STACK_LITELLM_URL:-http://127.0.0.1:4000}"
+ESPERA_LITELLM="${LLM_STACK_ESPERA_LITELLM:-90}"     # s hasta que LiteLLM sirve el modo pedido
+# Careo Codex 15/11 (CRÍTICO): la INTENCIÓN la marca solo el marcador. Si el marcador está y la
+# config offline falta o está vacía, NUNCA se cae a la config online (fallo cerrado): el daemon
+# la regenera y, si no puede, no arranca LiteLLM.
+_offline() { [ -f "$OFFLINE_FLAG" ]; }
+CFG="$CFG_ONLINE"; _offline && CFG="$CFG_OFFLINE"
+_guarda_offline() {  # $1 = perfil pedido: en modo offline la RAM la gobierna solo `offline`/`online`
+  _offline || return 0
+  echo "Modo offline activo: '$1' no toca la RAM (Nex residente). Salir: stack.sh online"
+  exit 0
+}
+# Verifica el modo REAL del LiteLLM vivo (no el anunciado): offline = sin alias que no sean local-*.
+_litellm_en_modo() {  # $1 = offline | online
+  local ids
+  ids=$(curl -sf -m 3 "$LITELLM_URL/v1/models" -H "Authorization: Bearer x" 2>/dev/null \
+        | python3 -c 'import json,sys; print(" ".join(m["id"] for m in json.load(sys.stdin)["data"]))' 2>/dev/null) || return 1
+  [ -n "$ids" ] || return 1
+  local remotos; remotos=$(print -r -- "$ids" | tr ' ' '\n' | grep -vc '^local-')
+  if [ "$1" = "offline" ]; then [ "$remotos" -eq 0 ]; else [ "$remotos" -gt 0 ]; fi
+}
+_reinicia_litellm_en() {  # $1 = modo esperado; 0 solo si LiteLLM lo sirve de verdad
+  launchctl kickstart -k "gui/$(id -u)/$LAUNCHD_LABEL" >/dev/null 2>&1 || {
+    echo "ERROR: launchctl kickstart falló (gui/$(id -u)/$LAUNCHD_LABEL)" >&2; return 1; }
+  local t=0
+  while (( t < ESPERA_LITELLM )); do
+    _litellm_en_modo "$1" && return 0
+    sleep 1; t=$((t + 1))
+  done
+  echo "ERROR: LiteLLM no sirve el modo $1 tras ${ESPERA_LITELLM}s (log: $LOG)" >&2
+  return 1
+}
+_ocupado() {  # $1 = modelo: 0 si está cargado y respondiendo (no se descarga en caliente)
+  [ "$(_estado_cargado "$1")" = "processing" ]
+}
+LOG="${LLM_STACK_LOG:-$HOME/llm-stack/litellm.log}"
+PIDFILE="${LLM_STACK_PIDFILE:-$HOME/llm-stack/litellm.pid}"   # overrides solo para tests (daemon mata este PID)
 LOCKDIR="${LLM_STACK_LOCKDIR:-/tmp/llm-stack.lock}"   # override solo para tests
 
 # ORQUESTADOR local (único grande). 2026-09-08: Nex-N2-mini (35B-A3B nex-agi, afinado
@@ -297,6 +340,7 @@ case "$1" in
     _clave_openai
     [ -z "${OPENROUTER_API_KEY:-}" ] && echo "⚠️  Sin clave OpenRouter: los alias cloud-* fallarán."
     _arranca_litellm
+    _offline && { echo "Stack arrancado en modo OFFLINE (LiteLLM local; la RAM la gobierna 'stack.sh offline')"; exit 0; }
     _desalojar_intrusos start && _cargar "$FAST" 32768 0 && echo "Stack arrancado: explorador residente (perfil AGENTE)"
     ;;
   code)
@@ -307,6 +351,7 @@ case "$1" in
     exec "$0" general
     ;;
   general)
+    _guarda_offline general
     _require_lms; _lock 60 || exit 4
     # 2026-09-16, MEDIDO: el explorador (5,6 GB) y Nex (20,4 GB) NO caben juntos — LM Studio
     # rechaza Nex por guardarraíl ("insufficient system resources", modo high, umbral 4 GiB)
@@ -332,6 +377,9 @@ case "$1" in
     # ⚠️ El JIT carga con el contexto por defecto de LM Studio: R1 fijado a 24k y Nex a 32k en su
     # config por modelo (lección 14/09: R1 recargado por JIT a 8k → bucle de compactación de 8 h).
     # Test: zsh ~/llm-stack/test-perfil-intrusos.sh
+    # 15/11: en modo OFFLINE Nex es el orquestador residente y el explorador no cabe a su lado.
+    # El envoltorio de opencode/hermes llama aquí en cada arranque: no tocar la RAM.
+    _guarda_offline agente
     _desalojar_intrusos agente || exit 5
     # 2026-09-16: volver a AGENTE libera Nex si está OCIOSO. Si no, quedan ~26 GB ocupados:
     # el guardarraíl SÍ deja cargar el explorador encima de Nex, pero no al revés, así que
@@ -341,7 +389,64 @@ case "$1" in
     _cargar "$FAST" 32768 0 \
       && echo "Perfil AGENTE activo (explorador residente 32k · @worker MiMo-9B y @nexn2 Nex bajo demanda)"
     ;;
+  offline)
+    # Sin internet ni nube: Nex residente (32k, sin TTL) como orquestador + LiteLLM solo con
+    # alias locales. Orden: comprobar → generar config → RAM → marcador → reiniciar LiteLLM;
+    # si algo falla antes del marcador, el modo online sigue intacto.
+    # Careo Codex 15/11: cada paso se comprueba; el éxito solo se anuncia si LiteLLM SIRVE el modo
+    # offline (verificado en /v1/models). Si el reinicio falla, se deshace el marcador y LiteLLM
+    # vuelve a online (exit 1). Nada se descarga si está respondiendo (salvo FORCE=1).
+    _require_lms; _lock 60 || exit 4
+    if _voz_viva; then
+      echo "⛔ Voicebox está corriendo (PID $(cat "$VOICEBOX_PIDFILE")): no cargo Nex encima. Para la voz con 'stack.sh voz-stop'."
+      exit 6
+    fi
+    if [ "${FORCE:-0}" != "1" ]; then
+      for m in "$FAST" "$WORKER" "$GENERAL"; do
+        _ocupado "$m" && { echo "⛔ '$m' está respondiendo: no lo descargo en caliente. Reintenta al terminar o usa FORCE=1." >&2; exit 5; }
+      done
+    fi
+    "$GEN_OFFLINE" "$CFG_ONLINE" "$CFG_OFFLINE" || { echo "ERROR: no se pudo generar $CFG_OFFLINE; sigo en modo online." >&2; exit 1; }
+    _desalojar_intrusos offline || exit 5
+    lms unload "$FAST" 2>/dev/null; lms unload "$WORKER" 2>/dev/null
+    _cargar "$GENERAL" 32768 0 || { echo "ERROR: Nex no cargó; sigo en modo online ('stack.sh agente' recupera el explorador)." >&2; exit 1; }
+    touch "$OFFLINE_FLAG" 2>/dev/null && [ -f "$OFFLINE_FLAG" ] \
+      || { echo "ERROR: no pude crear el marcador $OFFLINE_FLAG; sigo en modo online." >&2; exit 1; }
+    _unlock; trap - EXIT INT TERM   # RAM lista: el daemon que arranca tras el kickstart no debe esperar el lock
+    if ! _reinicia_litellm_en offline; then
+      # Careo Codex ronda 2: la vuelta también se verifica; nunca afirmar un estado no comprobado.
+      rm -f "$OFFLINE_FLAG"
+      if [ ! -f "$OFFLINE_FLAG" ] && _reinicia_litellm_en online >/dev/null 2>&1; then
+        echo "ERROR: LiteLLM no pasó a offline. Marcador retirado y LiteLLM de vuelta en modo online (verificado); Nex sigue cargado." >&2
+      else
+        echo "ERROR: LiteLLM no pasó a offline y la vuelta a online NO se pudo verificar: ESTADO INCIERTO." >&2
+        echo "   Revisa: stack.sh status · log $LOG · y reintenta 'stack.sh online' u 'offline'." >&2
+      fi
+      exit 1
+    fi
+    echo "Modo OFFLINE activo: Nex residente 32k · LiteLLM solo con alias locales ($CFG_OFFLINE)"
+    echo "   opencode sin red: ~/llm-stack/bin/opencode-offline · salir: stack.sh online"
+    ;;
+  online)
+    _lock 60 || exit 4
+    rm -f "$OFFLINE_FLAG"
+    [ -f "$OFFLINE_FLAG" ] && { echo "ERROR: no pude borrar el marcador $OFFLINE_FLAG; sigo en modo offline." >&2; exit 1; }
+    _unlock; trap - EXIT INT TERM
+    _reinicia_litellm_en online \
+      || { echo "ERROR: LiteLLM no sirve el modo online; no toco la RAM (Nex sigue residente)." >&2; exit 1; }
+    echo "Modo online: LiteLLM con $CFG_ONLINE · vuelvo al perfil AGENTE"
+    exec "$0" agente
+    ;;
+  modo)
+    if _offline; then
+      echo "offline $CFG_OFFLINE"
+      [ -s "$CFG_OFFLINE" ] || echo "⚠️  falta la config offline: el daemon la regenera o no arranca LiteLLM" >&2
+    else
+      echo "online $CFG_ONLINE"
+    fi
+    ;;
   ligero)
+    _guarda_offline ligero
     _require_lms; _lock 60 || exit 4
     _perfil "" ligero 0 "$FAST" 32768 0 0 && echo "Perfil LIGERO activo (solo explorador)"
     ;;
@@ -411,7 +516,26 @@ case "$1" in
     lms server start --port 1234 >/dev/null 2>&1
     _clave_openrouter
     _clave_openai
-    if _lock 30; then
+    if _offline; then
+      # 15/11 (careo Codex): modo OFFLINE persistente. Fallo CERRADO: sin config offline válida
+      # no se arranca LiteLLM (launchd reintenta cada 15 s; el error queda en launchagent.log).
+      if [ ! -s "$CFG_OFFLINE" ]; then
+        "$GEN_OFFLINE" "$CFG_ONLINE" "$CFG_OFFLINE" >/dev/null 2>&1
+        [ -s "$CFG_OFFLINE" ] || { echo "ERROR: modo offline sin config ($CFG_OFFLINE) y no se pudo regenerar: NO arranco LiteLLM con la config online." >&2; exit 1; }
+      fi
+      # En frío (reinicio del Mac) se reconstruye el perfil: Nex residente 32k sin TTL. Nunca se
+      # desaloja nada: si hay voz o algo que impida cargarlo, LiteLLM arranca igual (local).
+      if _lock 30; then
+        if _loaded "$GENERAL"; then
+          echo "Modo offline: Nex ya cargado, no toco la RAM"
+        elif _voz_viva; then
+          echo "Modo offline: Voicebox activo, no cargo Nex"
+        else
+          _cargar "$GENERAL" 32768 0 && echo "Modo offline en frío: Nex residente cargado"
+        fi
+        _unlock; trap - EXIT INT TERM
+      fi
+    elif _lock 30; then
       # 2026-09-15 (opción b): en frío solo se garantiza el explorador residente (lo usan
       # opencode, enrutar y el bot de Telegram). NO se carga Nex: hermes y opencode van en
       # DeepSeek-V4-Pro (cloud). Nunca desaloja nada: un reinicio de LiteLLM no debe tocar
@@ -441,11 +565,11 @@ case "$1" in
   status)
     echo "── LM Studio (cargados) ──"; lms ps 2>/dev/null || echo "  (lms no disponible)"
     echo "── Runtime MLX (debe ser 1.10.0: 1.10.1/1.11.0 ignoran el contexto) ──"; lms runtime ls 2>/dev/null | grep -E "mlx.*✓" || echo "  (sin runtime MLX seleccionado)"
-    echo "── LiteLLM ──"
+    echo "── LiteLLM (modo: $(_offline && echo OFFLINE || echo online) · $CFG) ──"
     curl -s -m 3 http://localhost:4000/v1/models -H "Authorization: Bearer x" | python3 -m json.tool 2>/dev/null || echo "no responde en :4000"
     [ -d "$LOCKDIR" ] && echo "── ⚠️ lock activo (pid $(cat $LOCKDIR/pid 2>/dev/null)) ──"
     ;;
   *)
-    echo "Uso: stack.sh start | stop | code | general | agente | ligero | voz | voz-stop | status | daemon"
+    echo "Uso: stack.sh start | stop | code | general | agente | ligero | voz | voz-stop | offline | online | modo | status | daemon"
     echo "     FORCE=1 stack.sh code|general  → desalojar un grande en uso a propósito" ;;
 esac
