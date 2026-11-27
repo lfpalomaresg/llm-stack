@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 # vision-local.py — análisis de imágenes en LOCAL sin atranques.
-# El 35B multimodal se ahoga con imágenes GRANDES (cada una = miles de tokens de
-# visión al trocearse en tiles). Este script REDIMENSIONA antes de enviar (lado
-# largo <= MAXPX) y manda al 35B (local-general) por LiteLLM. Frontera de datos:
-# 100% local, nada sale del Mac.
+# Los modelos de visión se ahogan con imágenes GRANDES (cada una = miles de tokens
+# de visión al trocearse en tiles). Este script REDIMENSIONA antes de enviar (lado
+# largo <= MAXPX) y manda a local-vision (Qwen3.5-9B) por LiteLLM. Frontera de
+# datos: 100% local, nada sale del Mac.
+# 2026-11-27: default local-general→local-vision. local-general es Nex desde el
+# 09/09 y devuelve 400 con imágenes (verificado); el alias local-vision sirve el
+# Qwen3.5-9B validado en vision-local-bench (95,8% vs Gemini 86,5%).
 #
 # Uso:   ~/llm-stack/.venv/bin/python vision-local.py "<pregunta>" img1 [img2 ...]
 #   MAXPX=1024 para bajar más (menos tokens, menos detalle) · default 1568.
@@ -12,7 +15,7 @@ import sys, os, io, json, base64, urllib.request, time
 from PIL import Image
 
 MAXPX = int(os.environ.get("MAXPX", "1568"))
-MODEL = os.environ.get("MODEL", "local-general")
+MODEL = os.environ.get("MODEL", "local-vision")
 if len(sys.argv) < 3:
     sys.exit("uso: vision-local.py \"<pregunta>\" imagen1 [imagen2 ...]")
 prompt, paths = sys.argv[1], sys.argv[2:]

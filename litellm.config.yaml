@@ -43,6 +43,16 @@ model_list:
       api_base: http://localhost:1234/v1
       api_key: lm-studio
 
+  # local-vision: VISIÓN local (capturas/UI/OCR sensibles; frontera: nada sale del Mac).
+  # 2026-11-27 (OK operador): mismo Qwen3.5-9B del explorador — es el modelo validado en
+  # vision-local-bench (Supply 95,8% vs Gemini 86,5%, 30/10). local-general dejó de ver
+  # imágenes al pasar a Nex (09/09). Consumidores: vision-local.py, opencode.
+  - model_name: local-vision
+    litellm_params:
+      model: openai/qwen3.5-9b-mlx
+      api_base: http://localhost:1234/v1
+      api_key: lm-studio
+
   # ── Perfil AGENTE (añadido 2026-08-21) ─────────────────────────
   # Workers ×N con razonamiento R1 (un solo modelo cargado sirve a varios
   # agentes en paralelo — PARALLEL=4 en LM Studio)
@@ -158,6 +168,22 @@ model_list:
   - model_name: cloud-megacontext-max
     litellm_params:
       model: openrouter/moonshotai/kimi-k3         # $3/$15 por M · 1M ctx
+      api_key: os.environ/OPENROUTER_API_KEY
+      extra_body:
+        provider:
+          data_collection: deny
+
+  # cloud-sec: REVISOR DE SEGURIDAD (2026-11-27, OK operador). Mistral Large 4 «Le Chonk»:
+  # Cybench 93%, top-5 AA Cyber Index, y hace el trabajo adversarial que Claude/GPT/Gemini
+  # rechazan (el hueco documentado en feedback_gemini_rechaza_careo_adversarial). NO es coder
+  # (DeepSWE 61.7 < dpsk 77.0): usarlo para tool-web-security-audit, tool-code-audit y como
+  # respaldo del careo de seguridad. Nada sensible de clientes sin OK del operador.
+  # OJO (estreno 27/11): es modelo razonador — con max_tokens 3000 se comió TODO el
+  # presupuesto razonando y devolvió vacío. Pedir max_tokens >= 8000 o reasoning effort low.
+  # Estreno: canario con 7 vulns sembradas -> 7/7 + ~10 extras legítimos, 76s, ~0.9 céntimos.
+  - model_name: cloud-sec
+    litellm_params:
+      model: openrouter/mistralai/mistral-large-4-0   # $0.70/$2.10 por M · 1M ctx · multimodal
       api_key: os.environ/OPENROUTER_API_KEY
       extra_body:
         provider:
