@@ -1,7 +1,8 @@
 # cerebro-centro.manifest — qué jobs launchd forman "el centro" de Alma que el master-kill colapsa.
 # Una label por línea. Comentarios con #. Lo consume cerebro-master-kill.sh.
 #
-# ⚠️ PROPUESTA (29/11) — A RATIFICAR POR EL OPERADOR antes de usarlo en real.
+# ✅ RATIFICADO POR EL OPERADOR (29/11): los 10 de abajo, incluidos los 3 dudosos
+#    (sistema-publicar, enrutador-aprende, tablewise-weekly-summary) → el freno es TOTAL.
 # Criterio: aquí van los ACTORES AUTÓNOMOS (pueden actuar/publicar/enviar por su cuenta).
 # NO va la infraestructura (servidor LLM, backups, bridges): matarla rompe o deja sin red de
 # seguridad. Hermes (ai.hermes.gateway) NO va aquí: lo corta kill-switch.sh (Mac + VPS).
