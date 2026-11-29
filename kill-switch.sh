@@ -27,7 +27,10 @@ if [ "$VPS" = "1" ]; then AMBITO="Mac + VPS"; else AMBITO="Mac"; fi
 ts() { date "+%Y-%m-%d %H:%M:%S"; }
 run() { if [ "$DRY" = "1" ]; then echo "DRY: $*"; else "$@"; fi; }
 log() { echo "$(ts) $*" >> "$LOG" 2>/dev/null || true; }
-gateway_cargado() { launchctl list 2>/dev/null | grep -qE "[[:space:]]${LABEL}\$"; }
+# launchctl list capturado UNA vez: un fallo de la consulta NO debe contar como "ausente".
+LCTL_OUT=""; LCTL_OK=1
+snapshot_lctl() { LCTL_OUT="$(launchctl list 2>/dev/null)"; LCTL_OK=$?; }
+gateway_cargado() { printf '%s\n' "$LCTL_OUT" | awk -v l="$LABEL" '$NF==l{f=1} END{exit f?0:1}'; }
 
 # Rechaza valores con metacaracteres (van a un shell remoto): evita inyección por variable.
 valida_vps() {
@@ -54,7 +57,9 @@ case "${1:-status}" in
     log "ON — corte solicitado ($AMBITO)"
     if [ "$DRY" = "1" ]; then echo "kill-switch ON (dry) — ordenado el corte ($AMBITO)"; exit 0; fi
     rc=0
-    if gateway_cargado; then echo "⚠ Mac: el gateway SIGUE cargado tras el corte" >&2; rc=1; fi
+    snapshot_lctl
+    if [ "$LCTL_OK" != "0" ]; then echo "⚠ Mac: launchctl list falló — NO puedo confirmar el corte" >&2; rc=1
+    elif gateway_cargado; then echo "⚠ Mac: el gateway SIGUE cargado tras el corte" >&2; rc=1; fi
     if [ "$VPS" = "1" ]; then
       if ! vps_reachable; then echo "⚠ VPS: inaccesible — NO pude confirmar el corte de $VPS_CONTAINER" >&2; rc=1
       elif vps_hermes_up; then echo "⚠ VPS: el contenedor $VPS_CONTAINER SIGUE corriendo" >&2; rc=1; fi
@@ -74,7 +79,9 @@ case "${1:-status}" in
     if [ "$DRY" = "1" ]; then echo "kill-switch OFF (dry) — ordenada la restauración ($AMBITO)"; exit 0; fi
     [ "$DRY" = "1" ] || sleep 1   # dar margen a que launchctl/docker reflejen el estado
     rc=0
-    if ! gateway_cargado; then echo "⚠ Mac: el gateway NO está cargado tras restaurar" >&2; rc=1; fi
+    snapshot_lctl
+    if [ "$LCTL_OK" != "0" ]; then echo "⚠ Mac: launchctl list falló — NO puedo confirmar la restauración" >&2; rc=1
+    elif ! gateway_cargado; then echo "⚠ Mac: el gateway NO está cargado tras restaurar" >&2; rc=1; fi
     if [ "$VPS" = "1" ]; then
       if ! vps_reachable; then echo "⚠ VPS: inaccesible — NO pude confirmar la restauración de $VPS_CONTAINER" >&2; rc=1
       elif ! vps_hermes_up; then echo "⚠ VPS: el contenedor $VPS_CONTAINER NO está corriendo tras restaurar" >&2; rc=1; fi
@@ -86,7 +93,9 @@ case "${1:-status}" in
     ;;
   status)
     if [ -f "$FLAG" ]; then echo "flag: ON ($FLAG)"; else echo "flag: off"; fi
-    if gateway_cargado; then echo "gateway Mac: cargado"; else echo "gateway Mac: NO cargado"; fi
+    snapshot_lctl
+    if [ "$LCTL_OK" != "0" ]; then echo "gateway Mac: (launchctl list falló, no confirmado)"
+    elif gateway_cargado; then echo "gateway Mac: cargado"; else echo "gateway Mac: NO cargado"; fi
     if [ "$VPS" = "1" ]; then
       valida_vps
       if [ "$DRY" = "1" ]; then echo "vps hermes: (dry, no comprobado)"
