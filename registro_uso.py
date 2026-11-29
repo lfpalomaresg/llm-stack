@@ -55,6 +55,12 @@ def _fila(kwargs, respuesta, inicio, fin, ok):
         "tokens_out": _num(getattr(uso, "completion_tokens", None)),
         "coste_usd": _num(kwargs.get("response_cost")),
         "stream": bool(kwargs.get("stream")),
+        # T5 (traza del cerebro): dominio del dato declarado por el llamante en
+        # metadata (soho/personal/blindbeds/...) y si es sensible. None si no se declara.
+        # Nunca contenido: solo la etiqueta que el cliente pone, para probar qué dato
+        # fue a qué modelo. Ver AI_OS/REFERENCES/cerebro-threat-model.md (T4, T5).
+        "dominio": _get(kwargs, "litellm_params", "metadata", "dominio"),
+        "sensible": _get(kwargs, "litellm_params", "metadata", "sensible"),
     }
 
 

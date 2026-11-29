@@ -37,6 +37,22 @@ class T(unittest.TestCase):
         (fila,) = self.leer()
         self.assertEqual((fila["alias"], fila["ok"], fila["error"]), ("local-worker", False, "ValueError"))
         self.assertNotIn("contenido sensible", open(ru.RUTA).read())
+    def test_etiqueta_dominio_y_sensible_desde_metadata(self):
+        # T5 (traza): si el llamante declara el dominio del dato, debe quedar en la traza.
+        t0 = dt.datetime(2026, 11, 29, 3, 0, 0); t1 = t0 + dt.timedelta(seconds=1)
+        k = kwargs("local-worker")
+        k["litellm_params"]["metadata"]["dominio"] = "soho"
+        k["litellm_params"]["metadata"]["sensible"] = True
+        asyncio.run(ru.registro.async_log_success_event(k, Resp(), t0, t1))
+        (fila,) = self.leer()
+        self.assertEqual(fila["dominio"], "soho")
+        self.assertEqual(fila["sensible"], True)
+    def test_sin_dominio_queda_none_y_no_rompe(self):
+        t0 = dt.datetime(2026, 11, 29, 3, 0, 0)
+        asyncio.run(ru.registro.async_log_success_event(kwargs(), Resp(), t0, t0))
+        (fila,) = self.leer()
+        self.assertIsNone(fila["dominio"])
+        self.assertIsNone(fila["sensible"])
     def test_datos_raros_no_rompen_el_proxy(self):
         asyncio.run(ru.registro.async_log_success_event({}, None, None, None))
         (fila,) = self.leer()
