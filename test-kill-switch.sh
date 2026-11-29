@@ -1,0 +1,33 @@
+#!/bin/sh
+# Tests del kill-switch (kill-switch.sh). Sin tocar launchctl ni Hermes: todo en DRY_RUN
+# y con flag/log en un temporal. Rojo-verde del R1 (T2). Falla con exit !=0 al primer error.
+set -u
+HERE="$(cd "$(dirname "$0")" && pwd)"
+KS="$HERE/kill-switch.sh"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+export KILL_FLAG="$TMP/FLAG" KILL_LOG="$TMP/log" KILL_LABEL="test.fake.gateway"
+fail() { echo "FAIL: $1"; exit 1; }
+
+# 1) status sin flag
+out=$(sh "$KS" status); echo "$out" | grep -q "flag: off" || fail "status sin flag deberia decir 'flag: off' ($out)"
+
+# 2) on en DRY_RUN: no crea flag real, pero ordena bootout del label
+out=$(KILL_DRY_RUN=1 sh "$KS" on)
+echo "$out" | grep -q "DRY: launchctl bootout gui/.*/test.fake.gateway" || fail "on dry deberia ordenar bootout ($out)"
+echo "$out" | grep -q "kill-switch ON" || fail "on deberia confirmar ON ($out)"
+[ -f "$KILL_FLAG" ] && fail "on en DRY_RUN NO debe crear el flag real"
+
+# 3) status con flag presente (lo creamos a mano)
+: > "$KILL_FLAG"
+out=$(sh "$KS" status); echo "$out" | grep -q "flag: ON" || fail "status con flag deberia decir 'flag: ON' ($out)"
+
+# 4) off en DRY_RUN: ordena bootstrap de vuelta
+out=$(KILL_DRY_RUN=1 sh "$KS" off)
+echo "$out" | grep -q "DRY: launchctl bootstrap" || fail "off dry deberia ordenar bootstrap ($out)"
+echo "$out" | grep -q "kill-switch OFF" || fail "off deberia confirmar OFF ($out)"
+
+# 5) argumento invalido => exit 2
+sh "$KS" patata >/dev/null 2>&1; [ "$?" -eq 2 ] || fail "argumento invalido deberia dar exit 2"
+
+echo "OK — 5/5 kill-switch"

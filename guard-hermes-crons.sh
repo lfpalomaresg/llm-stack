@@ -9,6 +9,21 @@ HERMES_PY="$HOME/.hermes/hermes-agent/venv/bin/python"
 LOG="$HOME/.hermes/cron-guard.log"
 ts=$(date "+%Y-%m-%d %H:%M:%S")
 
+# Kill-switch duro (R1 cerebro, T2): si el flag esta puesto, el gateway NO debe vivir.
+# Si algo lo reactivo, se vuelve a cortar aqui (ENFORCEMENT, no solo aviso). Lo pone/quita
+# kill-switch.sh. Ver AI_OS/REFERENCES/cerebro-threat-model.md (T2).
+KILL_FLAG="$HOME/.hermes/KILL_SWITCH"
+if [ -f "$KILL_FLAG" ]; then
+  if launchctl list 2>/dev/null | grep -qE "[[:space:]]ai.hermes.gateway\$"; then
+    launchctl bootout "gui/$(id -u)/ai.hermes.gateway" 2>/dev/null || true
+    echo "$ts 🔒 KILL activo: el gateway reaparecio y se volvio a cortar" >> "$LOG"
+    osascript -e 'display notification "Gateway de Hermes reaparecio con el kill-switch puesto; cortado de nuevo" with title "🔒 Kill-switch Hermes" sound name "Basso"' 2>/dev/null
+  else
+    echo "$ts 🔒 KILL activo y gateway abajo (correcto)" >> "$LOG"
+  fi
+  exit 0
+fi
+
 if [ ! -x "$HERMES_PY" ]; then
   echo "$ts SKIP — venv de hermes no encontrado ($HERMES_PY)" >> "$LOG"
   exit 0
