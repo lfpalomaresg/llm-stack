@@ -21,6 +21,19 @@ if [ -f "$KILL_FLAG" ]; then
   else
     echo "$ts 🔒 KILL activo y gateway abajo (correcto)" >> "$LOG"
   fi
+  # Lado VPS (T2 completo): si el Hermes del contenedor reaparecio con el kill puesto, re-cortar y VERIFICAR.
+  # docker sin sudo (deploy esta en el grupo docker). ServerAlive* evita que un SSH colgado bloquee el cron.
+  SOPT="-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=2"
+  if ssh $SOPT oracle-staging "docker ps --format '{{.Names}}' | grep -qx hermes" >/dev/null 2>&1; then
+    ssh $SOPT oracle-staging "docker stop hermes" >/dev/null 2>&1
+    if ssh $SOPT oracle-staging "docker ps --format '{{.Names}}' | grep -qx hermes" >/dev/null 2>&1; then
+      echo "$ts ⚠️ KILL activo: hermes del VPS reaparecio y NO se pudo parar (revisar a mano)" >> "$LOG"
+      osascript -e 'display notification "Hermes del VPS reaparecio y NO se pudo cortar; revísalo" with title "⚠️ Kill-switch VPS" sound name "Basso"' 2>/dev/null
+    else
+      echo "$ts 🔒 KILL activo: hermes del VPS reaparecio y se volvio a cortar (verificado)" >> "$LOG"
+      osascript -e 'display notification "Hermes del VPS reaparecio con el kill puesto; cortado de nuevo" with title "🔒 Kill-switch VPS" sound name "Basso"' 2>/dev/null
+    fi
+  fi
   exit 0
 fi
 
