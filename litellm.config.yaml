@@ -269,7 +269,39 @@ litellm_settings:
   # El módulo vive junto a este fichero (registro_uso.py, tests en test-registro-uso.py).
   callbacks: registro_uso.registro
 
-# SIN fallbacks (decisión 2026-08-02): si el modelo pedido no puede cargarse
-# (guardarraíl de LM Studio con otro grande en RAM), el error debe ser VISIBLE
-# — "cambia de perfil con stack.sh" — no una degradación silenciosa al 8B que
-# te hace creer que hablas con el grande.
+# FALLBACKS — regla por defecto: NINGUNO (decisión 2026-08-02). Si un modelo LOCAL no
+# puede cargarse (guardarraíl de LM Studio con otro grande en RAM), el error debe ser
+# VISIBLE — "cambia de perfil con stack.sh" — no una degradación silenciosa al 8B que
+# te hace creer que hablas con el grande. Esa regla SIGUE para todo lo local.
+#
+# EXCEPCIÓN ÚNICA (R5.2, 2026-12-01, OK operador): cloud-agentic es el PUNTO ÚNICO DE
+# FALLO del tablero (default de hermes y opencode, aux de compresión). Lleva UN suplente
+# cloud→cloud: si cloud-agentic falla tras agotar su reintento (corte de OpenRouter,
+# rate-limit, contexto excedido, etc. — NO un guardarraíl de carga local, que es local y
+# no tiene suplente) salta UNA vez a cloud-coder-flash (GLM-5.3-flash). Es cloud→cloud,
+# así que NO revive la
+# degradación local silenciosa de agosto. num_retries sigue en 1 (tope anti-tormenta): el
+# suplente hereda ese tope => 1 solo salto, sin cascada, 2 intentos máx por modelo.
+# Revertir = borrar el bloque router_settings entero.
+router_settings:
+  fallbacks:
+    - cloud-agentic: ["cloud-coder-flash"]
+
+# TOPES DECLARADOS por alias (R5.3, 2026-12-02, OK operador). NO es un límite que
+# LiteLLM aplique (eso exigiría Postgres + claves virtuales, descartado): es una
+# DECLARACIÓN de política y un TRIPWIRE contra un bucle desbocado o un uso accidental
+# de un modelo caro — NO una restricción de coste (el pool va ~$38/mes, no es problema).
+# Medición: agregar ~/.local/state/litellm/uso.jsonl por "alias" sumando "coste_usd"
+# sobre el mes en curso (el callback registro_uso ya anota coste por petición). Caps a
+# ~2x lo observado (41 días, 21/10-01/12), redondeado:
+#   cloud-agentic        50 $/mes   (observado ~22 · default de hermes y opencode)
+#   cloud-coder          30 $/mes   (observado ~12 · GLM-5.3, lo duro)
+#   cloud-coder-value    15 $/mes   (observado ~3)
+#   cloud-vision         10 $/mes   (observado ~1)
+#   cloud-megacontext-max 10 $/mes  (kimi-k3 a 3/15 $ por M: casi sin uso, cap bajo a
+#                                    propósito para cazar un uso accidental caro)
+#   resto de alias cloud: sin cap propio, cubiertos por el tope global
+#   TOTAL POOL          120 $/mes   (tripwire maestro: si el mes se acerca, mirar quién)
+# Limitación conocida: uso.jsonl registra el ALIAS, no el CONSUMIDOR (hermes/opencode/
+# lab); "por consumidor" exigiría una etiqueta metadata.consumidor en cada cliente
+# (diferido). Hoy el tope es por alias, que es lo medible. Revertir = borrar este bloque.
