@@ -30,3 +30,7 @@ com.luisfran.tablewise-weekly-summary   # genera/entrega resumen semanal
 # com.luisfran.health-mac      -> monitor de salud (solo observa)
 # com.luisfran.openrouter-saldo -> consulta de saldo (solo lectura)
 # com.luisfran.restore-drill   -> simulacro de restauración (seguridad)
+# com.luisfran.alma-relevo-heartbeat -> refresco LOCAL del heartbeat de Instinct (Alma R3): solo
+#   re-estampa un snapshot y la marca de vivo; NO actúa/publica/envía (el ACTOR es el publicador del
+#   VPS, con su propio gate). Colapsarlo sería contraproducente: congelar el latido daría una señal
+#   FALSA de silencio. Benigno, como health-mac. Aquí solo como registro.
