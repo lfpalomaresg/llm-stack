@@ -58,5 +58,37 @@ class T(unittest.TestCase):
         (fila,) = self.leer()
         self.assertEqual(fila["alias"], None)
 
+    # --- R1 completo (08/12): llamantes que no tocan el cuerpo (opencode, hermes) declaran por cabecera ---
+    def fila_con(self, meta=None, headers=None):
+        k = kwargs("cloud-agentic")
+        k["litellm_params"]["metadata"].update(meta or {})
+        if headers is not None:
+            k["litellm_params"]["metadata"]["headers"] = headers
+        t0 = dt.datetime(2026, 12, 8, 14, 0, 0)
+        asyncio.run(ru.registro.async_log_success_event(k, Resp(), t0, t0))
+        return self.leer()[-1]
+    def test_dominio_y_origen_por_cabecera(self):
+        f = self.fila_con(headers={"X-Alma-Dominio": "Blindbeds", "x-alma-origen": "opencode",
+                                   "x-alma-sensible": "1"})
+        self.assertEqual((f["dominio"], f["origen"], f["sensible"]), ("blindbeds", "opencode", True))
+    def test_metadata_manda_sobre_cabecera(self):
+        f = self.fila_con(meta={"dominio": "soho", "origen": "enrutar"},
+                          headers={"x-alma-dominio": "personal", "x-alma-origen": "hermes"})
+        self.assertEqual((f["dominio"], f["origen"]), ("soho", "enrutar"))
+    def test_dominio_fuera_del_vocabulario_queda_marcado(self):
+        for malo in ("clientes", "soho; rm -rf", "x" * 200, 7):
+            f = self.fila_con(meta={"dominio": malo})
+            self.assertEqual(f["dominio"], "invalido", malo)
+    def test_vacios_y_basura_quedan_none(self):
+        f = self.fila_con(headers={"x-alma-dominio": "", "x-alma-origen": "", "x-alma-sensible": "quizas"})
+        self.assertEqual((f["dominio"], f["origen"], f["sensible"]), (None, None, None))
+    def test_sensible_texto_y_origen_raro(self):
+        f = self.fila_con(headers={"x-alma-sensible": "false", "x-alma-origen": "Hermes\nINYECTADO"})
+        self.assertEqual(f["sensible"], False)
+        self.assertEqual(f["origen"], "invalido")
+    def test_cabeceras_nunca_se_vuelcan(self):
+        self.fila_con(headers={"authorization": "Bearer CLAVE-QUE-NO-DEBE-SALIR", "x-alma-origen": "hermes"})
+        self.assertNotIn("CLAVE-QUE-NO-DEBE-SALIR", open(ru.RUTA).read())
+
 if __name__ == "__main__":
     unittest.main()

@@ -15,6 +15,7 @@ Tests: `test-registro-uso.py`.
 """
 import json
 import os
+import re
 import time
 
 from litellm.integrations.custom_logger import CustomLogger
@@ -30,6 +31,55 @@ def _get(d, *claves):
             return None
         d = d.get(c)
     return d
+
+
+# Vocabulario de ámbitos de Alma (AI_OS/tools/ambitos.py). Lo que no encaje queda como
+# "invalido": se ve en la traza que alguien declaró algo raro, sin copiar su texto.
+AMBITOS = ("soho", "blindbeds", "sistema", "personal")
+_ORIGEN = re.compile(r"[a-z0-9-]{1,20}")
+
+
+def _cabecera(meta, nombre):
+    """Cabeceras que LiteLLM deja en metadata["headers"]; nombre sin distinguir mayúsculas.
+    Solo se leen las x-alma-*; nunca se vuelcan las demás (pueden llevar credenciales)."""
+    hs = meta.get("headers") if isinstance(meta, dict) else None
+    if not isinstance(hs, dict):
+        return None
+    for k, v in hs.items():
+        if isinstance(k, str) and k.lower() == nombre:
+            return v
+    return None
+
+
+def _declarado(meta, clave):
+    """Metadata del cuerpo manda; si no, la cabecera x-alma-<clave> (opencode, hermes)."""
+    v = meta.get(clave) if isinstance(meta, dict) else None
+    if v is None or v == "":
+        v = _cabecera(meta, "x-alma-" + clave)
+    return None if v is None or v == "" else v
+
+
+def _dominio(meta):
+    v = _declarado(meta, "dominio")
+    if v is None:
+        return None
+    return v.strip().lower() if isinstance(v, str) and v.strip().lower() in AMBITOS else "invalido"
+
+
+def _origen(meta):
+    v = _declarado(meta, "origen")
+    if v is None:
+        return None
+    return v.strip().lower() if isinstance(v, str) and _ORIGEN.fullmatch(v.strip().lower()) else "invalido"
+
+
+def _sensible(meta):
+    v = _declarado(meta, "sensible")
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, str):
+        return {"1": True, "true": True, "si": True, "0": False, "false": False, "no": False}.get(v.strip().lower())
+    return None
 
 
 def _num(v):
@@ -59,8 +109,11 @@ def _fila(kwargs, respuesta, inicio, fin, ok):
         # metadata (soho/personal/blindbeds/...) y si es sensible. None si no se declara.
         # Nunca contenido: solo la etiqueta que el cliente pone, para probar qué dato
         # fue a qué modelo. Ver AI_OS/REFERENCES/cerebro-threat-model.md (T4, T5).
-        "dominio": _get(kwargs, "litellm_params", "metadata", "dominio"),
-        "sensible": _get(kwargs, "litellm_params", "metadata", "sensible"),
+        # R1 completo (08/12): también por cabecera x-alma-dominio/-sensible/-origen, para
+        # llamantes que no tocan el cuerpo (opencode y hermes ponen cabeceras fijas).
+        "dominio": _dominio(_get(kwargs, "litellm_params", "metadata")),
+        "sensible": _sensible(_get(kwargs, "litellm_params", "metadata")),
+        "origen": _origen(_get(kwargs, "litellm_params", "metadata")),
     }
 
 
