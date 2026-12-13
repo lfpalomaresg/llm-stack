@@ -2,13 +2,37 @@
 # kill-switch.sh — interruptor DURO de la superficie autónoma de Hermes (R1 cerebro, T2).
 # A diferencia de guard-hermes-crons.sh (que solo AVISA), este CORTA y lo VERIFICA:
 #   - Mac: baja el gateway por launchctl.
-#   - VPS: para el contenedor `hermes` por SSH (el Hermes always-on vive ahí, no solo en el Mac).
+#   - VPS: para el contenedor `hermes` por SSH (el Hermes always-on vive ahí, no solo en el Mac),
+#     para Y deshabilita los timers autónomos (alma-relevo, mia-soho-sync, puente) con
+#     `sudo -n systemctl` (así no vuelven tras un reinicio), para el .service que el timer ya
+#     hubiera disparado, y deja un flag en el VPS (/var/lib/alma/KILL) que los propios servicios
+#     consultan (soho-sync.sh y eco.sh salen sin hacer nada si existe) (13/12).
+#     mia-voz.service NO se toca: es a demanda del operador, no autónomo (decisión pendiente).
 # Tras actuar, comprueba el ESTADO REAL y sale !=0 con mensaje honesto si el freno no quedó aplicado.
+# «No pude consultar» (SSH caído, rc 255, docker/systemctl sin respuesta) NUNCA cuenta como
+# «parado»: es un freno NO verificado (rc!=0) (careo infra r1, nº2).
 # Best-effort en el orden: el corte LOCAL se hace ANTES del SSH, así un VPS caído no deja el Mac sin cortar.
 # Reversible con `off`. Ver AI_OS/REFERENCES/cerebro-threat-model.md (T2) y [[feedback-hermes-actua-solo-pese-a-pausa]].
 #
+# REGISTRO (KILL_VPS_STATE): `on` anota, ANTES de cortar y una sola vez por ciclo, el estado previo:
+#   gateway <cargado|descargado> <habilitado|deshabilitado>
+#   contenedor <corriendo|parado>                         (solo con VPS)
+#   timer <unidad> <activo|inactivo> <habilitado|deshabilitado>   (solo con VPS)
+#   invalido <motivo>     ← si alguna consulta falló: el registro NO vale para restaurar
+#   fin                   ← sin esta línea el registro está incompleto (= inválido)
+# Un `on` repetido NO pisa un registro existente (se perdería qué había que restaurar).
+# `off` restaura EXACTAMENTE eso: arranca el gateway/contenedor solo si estaban arriba, habilita
+# solo los timers que estaban habilitados y arranca solo los que estaban activos, y SOLO unidades
+# que estén en KILL_VPS_TIMERS (lista blanca). Sin registro, o con registro inválido, `off` quita
+# los flags pero NO arranca nada (no enciende lo que el operador tenía apagado) y sale !=0
+# diciendo qué revisar a mano. Tras un `off` verificado el registro se borra.
+#
 # Uso:  kill-switch.sh [on|off|status]   KILL_DRY_RUN=1 simula sin tocar nada.
-# Overrides (tests): KILL_LABEL, KILL_FLAG, KILL_LOG, KILL_VPS(0/1), KILL_SSH_HOST, KILL_VPS_CONTAINER, KILL_SSH_CMD.
+# Overrides (tests): KILL_LABEL, KILL_FLAG, KILL_LOG, KILL_VPS(0/1), KILL_SSH_HOST, KILL_VPS_CONTAINER, KILL_SSH_CMD,
+#   KILL_LAUNCHCTL (doble de launchctl en los tests), KILL_VPS_TIMERS (lista separada por espacios;
+#   vacía = no tocar timers), KILL_VPS_FLAG (ruta absoluta del flag en el VPS), KILL_VPS_STATE
+#   (registro del estado previo, ver arriba).
+# status sale !=0 si el estado es indeterminado (launchctl falla, VPS inaccesible, consulta fallida).
 set -u
 LABEL="${KILL_LABEL:-ai.hermes.gateway}"
 PLIST="$HOME/Library/LaunchAgents/${LABEL}.plist"
@@ -18,8 +42,12 @@ DOM="gui/$(id -u)"
 DRY="${KILL_DRY_RUN:-0}"
 VPS="${KILL_VPS:-1}"
 SSH_CMD="${KILL_SSH_CMD:-ssh}"
+LCTL="${KILL_LAUNCHCTL:-launchctl}"
 SSH_HOST="${KILL_SSH_HOST:-oracle-staging}"
 VPS_CONTAINER="${KILL_VPS_CONTAINER:-hermes}"
+VPS_TIMERS="${KILL_VPS_TIMERS-alma-relevo.timer mia-soho-sync.timer puente.timer}"
+VPS_FLAG="${KILL_VPS_FLAG:-/var/lib/alma/KILL}"
+VPS_STATE="${KILL_VPS_STATE:-$HOME/.hermes/kill-switch.vps-timers}"
 # ConnectTimeout limita el establecer la conexión; ServerAlive* corta una conexión colgada (~10s).
 SSH_OPTS="-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=2"
 if [ "$VPS" = "1" ]; then AMBITO="Mac + VPS"; else AMBITO="Mac"; fi
@@ -29,40 +57,267 @@ run() { if [ "$DRY" = "1" ]; then echo "DRY: $*"; else "$@"; fi; }
 log() { echo "$(ts) $*" >> "$LOG" 2>/dev/null || true; }
 # launchctl list capturado UNA vez: un fallo de la consulta NO debe contar como "ausente".
 LCTL_OUT=""; LCTL_OK=1
-snapshot_lctl() { LCTL_OUT="$(launchctl list 2>/dev/null)"; LCTL_OK=$?; }
+snapshot_lctl() { LCTL_OUT="$("$LCTL" list 2>/dev/null)"; LCTL_OK=$?; }
 gateway_cargado() { printf '%s\n' "$LCTL_OUT" | awk -v l="$LABEL" '$NF==l{f=1} END{exit f?0:1}'; }
+# ¿Gateway habilitado? (print-disabled; ausente = habilitado). Imprime habilitado|deshabilitado|?
+gateway_habilitado() {
+  pd="$("$LCTL" print-disabled "$DOM" 2>/dev/null)" || { echo "?"; return; }
+  printf '%s\n' "$pd" | awk -F'"' -v l="$LABEL" '
+    $2==l { f=1; if ($0 ~ /=>[[:space:]]*(disabled|true)/) print "deshabilitado"; else print "habilitado" }
+    END { if (!f) print "habilitado" }'
+}
 
 # Rechaza valores con metacaracteres (van a un shell remoto): evita inyección por variable.
+valida_unidad() { case "$1" in ''|*[!A-Za-z0-9._@-]*) return 1;; esac; return 0; }
 valida_vps() {
   [ "$VPS" = "1" ] || return 0
   case "$SSH_HOST" in *[!A-Za-z0-9._-]*) echo "error: KILL_SSH_HOST inválido ($SSH_HOST)" >&2; exit 2;; esac
   case "$VPS_CONTAINER" in *[!A-Za-z0-9._-]*) echo "error: KILL_VPS_CONTAINER inválido ($VPS_CONTAINER)" >&2; exit 2;; esac
+  for t in $VPS_TIMERS; do
+    valida_unidad "$t" || { echo "error: KILL_VPS_TIMERS inválido ($t)" >&2; exit 2; }
+  done
+  case "$VPS_TIMERS" in *[!A-Za-z0-9._@\ -]*) echo "error: KILL_VPS_TIMERS inválido ($VPS_TIMERS)" >&2; exit 2;; esac
+  case "$VPS_FLAG" in /*) ;; *) echo "error: KILL_VPS_FLAG debe ser absoluto ($VPS_FLAG)" >&2; exit 2;; esac
+  case "$VPS_FLAG" in *[!A-Za-z0-9._/-]*|*/|*..*) echo "error: KILL_VPS_FLAG inválido ($VPS_FLAG)" >&2; exit 2;; esac
 }
+en_lista_blanca() { for w in $VPS_TIMERS; do [ "$w" = "$1" ] && return 0; done; return 1; }
+# El .service que dispara un timer (convención systemd: mismo nombre). Vacío si no es .timer.
+servicio_de() { case "$1" in *.timer) echo "${1%.timer}.service";; *) echo "";; esac; }
+
+# Flag LOCAL: crea el directorio y comprueba el resultado. Sin flag, guard-hermes-crons no
+# re-corta lo que reaparezca: un fallo aquí es un freno incompleto (rc!=0), nunca silencio.
+FLAG_FAIL=0
+pon_flag() {
+  if [ "$DRY" = "1" ]; then echo "DRY: mkdir -p $(dirname "$FLAG") && touch $FLAG"; return 0; fi
+  if ! mkdir -p "$(dirname "$FLAG")" 2>/dev/null || ! touch "$FLAG" 2>/dev/null || [ ! -f "$FLAG" ]; then
+    echo "⚠ Mac: NO pude crear el flag del kill-switch ($FLAG): el guard no podrá re-cortar" >&2
+    FLAG_FAIL=1
+  fi
+}
+# off: si el flag no se puede borrar, el guard volverá a cortar Hermes: restauración NO confirmada (nº7).
+# Ausencia CONFIRMADA (careo infra r2, nº7): rm con rc 0, el directorio padre accesible (o
+# inexistente) y el flag ya no está. Sin acceso al padre, `test -e` también «falla»: eso no prueba nada.
+quita_flag() {
+  if [ "$DRY" = "1" ]; then echo "DRY: rm -f $FLAG"; return 0; fi
+  padre="$(dirname "$FLAG")"
+  if ! rm -f "$FLAG" 2>/dev/null; then
+    echo "⚠ Mac: NO pude borrar el flag del kill-switch ($FLAG): el guard volverá a cortar Hermes" >&2
+    FLAG_FAIL=1
+  elif [ -d "$padre" ] && ! [ -x "$padre" ]; then
+    echo "⚠ Mac: sin acceso a $padre: NO puedo confirmar que el flag del kill-switch ya no está" >&2
+    FLAG_FAIL=1
+  elif [ -e "$FLAG" ] || [ -L "$FLAG" ]; then
+    echo "⚠ Mac: el flag del kill-switch SIGUE ahí ($FLAG): el guard volverá a cortar Hermes" >&2
+    FLAG_FAIL=1
+  fi
+}
+
+# --- consultas al VPS: tri-estado 0 = sí, 1 = no, 2 = NO PUDE CONSULTAR (nunca «parado») ---
+ssh_vps() { $SSH_CMD $SSH_OPTS "$SSH_HOST" "$@"; }
 # ¿Se puede hablar con Docker en el VPS? (deploy está en el grupo docker → sin sudo).
-vps_reachable() { $SSH_CMD $SSH_OPTS "$SSH_HOST" "docker ps -q" >/dev/null 2>&1; }
-vps_hermes_up() { $SSH_CMD $SSH_OPTS "$SSH_HOST" "docker ps --format '{{.Names}}' | grep -qx $VPS_CONTAINER" >/dev/null 2>&1; }
+vps_reachable() { ssh_vps "docker ps -q" >/dev/null 2>&1; }
+vps_hermes_up() {
+  ssh_vps "n=\$(docker ps --format '{{.Names}}') || exit 2; printf '%s\\n' \"\$n\" | grep -qx $VPS_CONTAINER" >/dev/null 2>&1
+  case $? in 0) return 0;; 1) return 1;; *) return 2;; esac
+}
+# Estado de una unidad: activo|inactivo|? (activating/deactivating/reloading = sigue en marcha).
+vps_unidad_estado() {
+  e="$(ssh_vps "systemctl is-active $1 || true" 2>/dev/null)" || { echo "?"; return; }
+  case "$e" in
+    active|activating|deactivating|reloading|refreshing) echo activo ;;
+    inactive|failed|dead) echo inactivo ;;
+    *) echo "?" ;;
+  esac
+}
+# Habilitada al arranque: habilitado|deshabilitado|? (salida vacía = no sé, nunca «no»).
+vps_unidad_habilitada() {
+  e="$(ssh_vps "systemctl is-enabled $1 || true" 2>/dev/null)" || { echo "?"; return; }
+  case "$e" in
+    enabled) echo habilitado ;;
+    enabled-runtime) echo habilitado-runtime ;;   # solo hasta el reinicio: se restaura con --runtime
+    "") echo "?" ;;
+    *[!a-z-]*) echo "?" ;;
+    *) echo deshabilitado ;;
+  esac
+}
+vps_flag_puesto() {
+  ssh_vps "test -e $VPS_FLAG" >/dev/null 2>&1   # -e: como soho-sync y eco (careo r3)
+  case $? in 0) return 0;; 1) return 1;; *) return 2;; esac
+}
+# Acciones en el VPS (sudo -n: sin prompt; si sudo pide clave, falla y la verificación lo caza).
+vps_systemctl() {   # $1 = verbo (stop|start|enable|disable), resto = unidades
+  verbo="$1"; shift
+  [ -n "$(echo "$@")" ] || return 0
+  if [ "$DRY" = "1" ]; then echo "DRY: $SSH_CMD $SSH_HOST sudo -n systemctl $verbo $(echo "$@")"; return 0; fi
+  ssh_vps "sudo -n systemctl $verbo $(echo "$@")" >/dev/null 2>&1
+}
+# Flag del VPS: on = crearlo (dir incluido), off = quitarlo. Legible por los procesos del VPS.
+vps_flag_do() {
+  if [ "$1" = "on" ]; then c="sudo -n mkdir -p $(dirname "$VPS_FLAG") && sudo -n touch $VPS_FLAG"
+  else c="sudo -n rm -f $VPS_FLAG"; fi
+  if [ "$DRY" = "1" ]; then echo "DRY: $SSH_CMD $SSH_HOST $c"; return 0; fi
+  ssh_vps "$c" >/dev/null 2>&1
+}
 # stop|start del contenedor; en dry solo lo enuncia (y devuelve 0).
 vps_do() {
   if [ "$DRY" = "1" ]; then echo "DRY: $SSH_CMD $SSH_HOST docker $1 $VPS_CONTAINER"; return 0; fi
-  $SSH_CMD $SSH_OPTS "$SSH_HOST" "docker $1 $VPS_CONTAINER" >/dev/null 2>&1
+  ssh_vps "docker $1 $VPS_CONTAINER" >/dev/null 2>&1
+}
+
+# --- registro del estado previo (on) ---
+REG_NUEVO=0; REG_TXT=""; REG_INVALIDO=""
+reg_add() { REG_TXT="$REG_TXT$1
+"; }
+reg_invalido() { REG_INVALIDO="$REG_INVALIDO $1"; }
+captura_mac() {
+  [ -f "$VPS_STATE" ] && { echo "(registro previo conservado: $VPS_STATE)"; return 0; }
+  if [ "$DRY" = "1" ]; then echo "DRY: registraría en $VPS_STATE el estado previo (gateway, contenedor, timers)"; return 0; fi
+  REG_NUEVO=1
+  snapshot_lctl
+  if [ "$LCTL_OK" != "0" ]; then c="?"; reg_invalido "launchctl-list"
+  elif gateway_cargado; then c=cargado; else c=descargado; fi
+  h="$(gateway_habilitado)"; [ "$h" = "?" ] && reg_invalido "launchctl-print-disabled"
+  reg_add "gateway $c $h"
+  # Registro PROVISIONAL (sin `fin` = incompleto = inválido) ANTES de cortar el gateway: si algo
+  # interrumpe el on, el reintento no registra como «descargado» un gateway que cortamos nosotros (r2 nº6).
+  mkdir -p "$(dirname "$VPS_STATE")" 2>/dev/null
+  # Careo r3 (6): sin registro provisional escrito no se corta nada (el reintento registraría el gateway ya apagado).
+  if ! printf '%s' "$REG_TXT" > "$VPS_STATE" 2>/dev/null; then
+    echo "✖ no pude escribir el registro provisional ($VPS_STATE): no corto nada" >&2
+    exit 1
+  fi
+}
+captura_vps() {
+  [ "$REG_NUEVO" = "1" ] || return 0
+  if ! vps_reachable; then
+    echo "⚠ VPS: inaccesible — no pude registrar su estado previo (registro INVÁLIDO: off no arrancará nada)" >&2
+    reg_invalido "vps-inaccesible"; return 0
+  fi
+  vps_hermes_up; case $? in 0) c=corriendo;; 1) c=parado;; *) c="?"; reg_invalido "contenedor";; esac
+  reg_add "contenedor $c"
+  for t in $VPS_TIMERS; do
+    a="$(vps_unidad_estado "$t")"; h="$(vps_unidad_habilitada "$t")"
+    { [ "$a" = "?" ] || [ "$h" = "?" ]; } && reg_invalido "timer:$t"
+    reg_add "timer $t $a $h"
+  done
+}
+escribe_registro() {
+  [ "$REG_NUEVO" = "1" ] || return 0
+  for m in $REG_INVALIDO; do reg_add "invalido $m"; done
+  [ -n "$REG_INVALIDO" ] && echo "⚠ registro del estado previo INVÁLIDO (falló:$REG_INVALIDO): off no arrancará nada" >&2
+  reg_add "fin"
+  mkdir -p "$(dirname "$VPS_STATE")" 2>/dev/null
+  if ! printf '%s' "$REG_TXT" > "$VPS_STATE" 2>/dev/null; then
+    echo "⚠ no pude escribir el registro del estado previo ($VPS_STATE)" >&2
+    REG_ESCRITO_FAIL=1
+  fi
+}
+REG_ESCRITO_FAIL=0
+
+# --- lectura del registro (off) ---
+# REG_OK=1 si hay registro válido y completo. GW_* / CT_RUN / T_HAB / T_ACT = lo que restaurar.
+REG_OK=0; REG_MOTIVO=""; GW_CARGADO=""; GW_HAB=""; CT_RUN=""; T_HAB=""; T_HABRT=""; T_DESHAB=""; T_ACT=""
+REG_AJENAS=""; REG_TIENE_VPS=0
+lee_registro() {
+  [ -f "$VPS_STATE" ] || { REG_MOTIVO="sin registro ($VPS_STATE)"; return 0; }
+  fin=0; inval=""; g=0
+  while IFS=' ' read -r k a b c resto; do
+    case "$k" in
+      gateway) g=1; GW_CARGADO="$a"; GW_HAB="$b" ;;
+      contenedor) CT_RUN="$a"; REG_TIENE_VPS=1 ;;
+      timer)
+        REG_TIENE_VPS=1
+        valida_unidad "$a" || { inval="$inval timer-ilegible"; continue; }
+        if ! en_lista_blanca "$a"; then REG_AJENAS="$REG_AJENAS $a"; continue; fi
+        case "$b" in activo) T_ACT="$T_ACT $a" ;; inactivo) ;; *) inval="$inval timer:$a" ;; esac
+        case "$c" in
+          habilitado) T_HAB="$T_HAB $a" ;;
+          habilitado-runtime) T_HABRT="$T_HABRT $a" ;;
+          deshabilitado) T_DESHAB="$T_DESHAB $a" ;;
+          *) inval="$inval timer:$a" ;;
+        esac ;;
+      invalido) inval="$inval $a" ;;
+      fin) fin=1 ;;
+      "") ;;
+      *) inval="$inval linea-desconocida" ;;
+    esac
+  done < "$VPS_STATE"
+  [ "$fin" = "1" ] || inval="$inval incompleto"
+  [ "$g" = "1" ] || inval="$inval sin-gateway"
+  case "$GW_CARGADO" in cargado|descargado) ;; *) [ "$g" = "1" ] && inval="$inval gateway" ;; esac
+  case "$GW_HAB" in habilitado|deshabilitado) ;; *) [ "$g" = "1" ] && inval="$inval gateway" ;; esac
+  if [ "$VPS" = "1" ]; then case "$CT_RUN" in corriendo|parado) ;; *) inval="$inval contenedor";; esac; fi
+  if [ -n "$inval" ]; then REG_MOTIVO="registro INVÁLIDO ($VPS_STATE:$inval)"; return 0; fi
+  REG_OK=1
 }
 
 case "${1:-status}" in
   on)
     valida_vps
-    run touch "$FLAG"
-    run launchctl bootout "$DOM/$LABEL"
-    run launchctl disable "$DOM/$LABEL"
-    [ "$VPS" = "1" ] && vps_do stop
+    captura_mac
+    pon_flag
+    run "$LCTL" bootout "$DOM/$LABEL"
+    run "$LCTL" disable "$DOM/$LABEL"
+    if [ "$VPS" = "1" ]; then
+      captura_vps
+      escribe_registro
+      vps_flag_do on
+      vps_do stop
+      # disable + stop del timer (no vuelve tras reinicio) y stop del .service ya disparado (nº3).
+      svcs=""; for t in $VPS_TIMERS; do s="$(servicio_de "$t")"; [ -n "$s" ] && svcs="$svcs $s"; done
+      vps_systemctl disable $VPS_TIMERS
+      vps_systemctl "disable --runtime" $VPS_TIMERS   # también la habilitación hasta-reinicio
+      vps_systemctl stop $VPS_TIMERS $svcs
+    else
+      escribe_registro
+    fi
     log "ON — corte solicitado ($AMBITO)"
     if [ "$DRY" = "1" ]; then echo "kill-switch ON (dry) — ordenado el corte ($AMBITO)"; exit 0; fi
     rc=0
+    [ "$FLAG_FAIL" = "1" ] && rc=1
+    [ "$REG_ESCRITO_FAIL" = "1" ] && rc=1
     snapshot_lctl
     if [ "$LCTL_OK" != "0" ]; then echo "⚠ Mac: launchctl list falló — NO puedo confirmar el corte" >&2; rc=1
     elif gateway_cargado; then echo "⚠ Mac: el gateway SIGUE cargado tras el corte" >&2; rc=1; fi
+    case "$(gateway_habilitado)" in
+      deshabilitado) ;;
+      habilitado) echo "⚠ Mac: el gateway SIGUE habilitado (el disable falló: volvería al iniciar sesión)" >&2; rc=1 ;;
+      *) echo "⚠ Mac: launchctl print-disabled falló — NO puedo confirmar que el gateway esté deshabilitado" >&2; rc=1 ;;
+    esac
+    # Sin un registro válido el corte puede estar hecho, pero NO es reversible de forma automática (r2 nº6).
+    lee_registro
+    if [ "$REG_OK" != "1" ]; then
+      echo "⚠ $REG_MOTIVO: el corte se ha intentado, pero off NO podrá restaurar automáticamente" >&2; rc=1
+    fi
     if [ "$VPS" = "1" ]; then
       if ! vps_reachable; then echo "⚠ VPS: inaccesible — NO pude confirmar el corte de $VPS_CONTAINER" >&2; rc=1
-      elif vps_hermes_up; then echo "⚠ VPS: el contenedor $VPS_CONTAINER SIGUE corriendo" >&2; rc=1; fi
+      else
+        vps_hermes_up; case $? in
+          0) echo "⚠ VPS: el contenedor $VPS_CONTAINER SIGUE corriendo" >&2; rc=1 ;;
+          1) ;;
+          *) echo "⚠ VPS: no pude consultar el contenedor $VPS_CONTAINER (no verificado)" >&2; rc=1 ;;
+        esac
+        for t in $VPS_TIMERS; do
+          s="$(servicio_de "$t")"
+          for u in $t $s; do
+            case "$(vps_unidad_estado "$u")" in
+              activo) echo "⚠ VPS: $u SIGUE activo" >&2; rc=1 ;;
+              inactivo) ;;
+              *) echo "⚠ VPS: no pude consultar $u (no verificado)" >&2; rc=1 ;;
+            esac
+          done
+          case "$(vps_unidad_habilitada "$t")" in
+            habilitado|habilitado-runtime) echo "⚠ VPS: el timer $t SIGUE habilitado (volvería tras un reinicio)" >&2; rc=1 ;;
+            deshabilitado) ;;
+            *) echo "⚠ VPS: no pude consultar si $t está habilitado (no verificado)" >&2; rc=1 ;;
+          esac
+        done
+        vps_flag_puesto; case $? in
+          0) ;;
+          1) echo "⚠ VPS: NO está el flag $VPS_FLAG (los procesos no verán el kill)" >&2; rc=1 ;;
+          *) echo "⚠ VPS: no pude consultar el flag $VPS_FLAG (no verificado)" >&2; rc=1 ;;
+        esac
+      fi
     fi
     if [ "$rc" = "0" ]; then echo "kill-switch ON — Hermes cortado y VERIFICADO ($AMBITO); reversible: kill-switch.sh off"
     else echo "✗ kill-switch ON PARCIAL — el freno NO quedó confirmado del todo; revisa los avisos ($AMBITO)"; fi
@@ -71,38 +326,119 @@ case "${1:-status}" in
     ;;
   off)
     valida_vps
-    run rm -f "$FLAG"
-    run launchctl enable "$DOM/$LABEL"
-    run launchctl bootstrap "$DOM" "$PLIST"
-    [ "$VPS" = "1" ] && vps_do start
+    lee_registro
+    if [ "$REG_OK" != "1" ]; then
+      echo "⚠ $REG_MOTIVO: quito los flags pero NO arranco nada (ni gateway, ni contenedor, ni timers)." >&2
+      echo "  Revisa a mano qué debe ir activo (kill-switch.sh status) y arráncalo; luego borra $VPS_STATE si existe." >&2
+      GW_CARGADO=""; GW_HAB=""; CT_RUN=""; T_HAB=""; T_HABRT=""; T_DESHAB=""; T_ACT=""
+    fi
+    # off solo-Mac tras un on que también cortó el VPS (r2, alto 1): se restaura el Mac, pero el
+    # registro (con las líneas del VPS) se conserva y no hay éxito total.
+    SOLO_MAC_PENDIENTE=0
+    [ "$VPS" != "1" ] && [ "$REG_OK" = "1" ] && [ "$REG_TIENE_VPS" = "1" ] && SOLO_MAC_PENDIENTE=1
+    [ -n "$REG_AJENAS" ] && echo "⚠ registro con unidades fuera de KILL_VPS_TIMERS (ignoradas, no se arrancan):$REG_AJENAS" >&2
+    quita_flag
+    if [ "$GW_CARGADO" = "cargado" ] && [ "$GW_HAB" = "deshabilitado" ]; then
+      # cargado pero deshabilitado: launchd no carga un job deshabilitado → enable, bootstrap, disable.
+      run "$LCTL" enable "$DOM/$LABEL"; run "$LCTL" bootstrap "$DOM" "$PLIST"; run "$LCTL" disable "$DOM/$LABEL"
+    else
+      [ "$GW_HAB" = "habilitado" ] && run "$LCTL" enable "$DOM/$LABEL"
+      [ "$GW_CARGADO" = "cargado" ] && run "$LCTL" bootstrap "$DOM" "$PLIST"
+    fi
+    if [ "$VPS" = "1" ]; then
+      vps_flag_do off   # primero el flag: lo que arranque ya no se encuentra el kill
+      [ "$CT_RUN" = "corriendo" ] && vps_do start
+      vps_systemctl enable $T_HAB
+      vps_systemctl "enable --runtime" $T_HABRT   # lo que era hasta-reinicio, sigue siéndolo
+      vps_systemctl start $T_ACT
+    fi
     log "OFF — restauración solicitada ($AMBITO)"
     if [ "$DRY" = "1" ]; then echo "kill-switch OFF (dry) — ordenada la restauración ($AMBITO)"; exit 0; fi
-    [ "$DRY" = "1" ] || sleep 1   # dar margen a que launchctl/docker reflejen el estado
+    sleep 1   # dar margen a que launchctl/docker reflejen el estado
     rc=0
+    [ "$REG_OK" = "1" ] || rc=1          # nada restaurado según un registro fiable: no es una restauración confirmada
+    [ -n "$REG_AJENAS" ] && rc=1
+    [ "$FLAG_FAIL" = "1" ] && rc=1
+    if [ "$SOLO_MAC_PENDIENTE" = "1" ]; then
+      echo "⚠ off solo del Mac (KILL_VPS=0): el VPS sigue cortado; registro conservado en $VPS_STATE — ejecuta off con el VPS para restaurarlo" >&2
+      rc=1
+    fi
     snapshot_lctl
     if [ "$LCTL_OK" != "0" ]; then echo "⚠ Mac: launchctl list falló — NO puedo confirmar la restauración" >&2; rc=1
-    elif ! gateway_cargado; then echo "⚠ Mac: el gateway NO está cargado tras restaurar" >&2; rc=1; fi
-    if [ "$VPS" = "1" ]; then
-      if ! vps_reachable; then echo "⚠ VPS: inaccesible — NO pude confirmar la restauración de $VPS_CONTAINER" >&2; rc=1
-      elif ! vps_hermes_up; then echo "⚠ VPS: el contenedor $VPS_CONTAINER NO está corriendo tras restaurar" >&2; rc=1; fi
+    elif [ "$GW_CARGADO" = "cargado" ] && ! gateway_cargado; then echo "⚠ Mac: el gateway NO está cargado tras restaurar" >&2; rc=1; fi
+    if [ -n "$GW_HAB" ]; then   # estado de habilitado EXACTO, en los dos sentidos (r2, alto 2)
+      e="$(gateway_habilitado)"
+      if [ "$e" = "?" ]; then echo "⚠ Mac: launchctl print-disabled falló — NO puedo confirmar el habilitado del gateway" >&2; rc=1
+      elif [ "$e" != "$GW_HAB" ]; then echo "⚠ Mac: el gateway quedó $e y estaba $GW_HAB" >&2; rc=1; fi
     fi
+    if [ "$VPS" = "1" ]; then
+      if ! vps_reachable; then echo "⚠ VPS: inaccesible — NO pude confirmar la restauración" >&2; rc=1
+      else
+        if [ "$CT_RUN" = "corriendo" ]; then
+          vps_hermes_up; case $? in
+            0) ;;
+            1) echo "⚠ VPS: el contenedor $VPS_CONTAINER NO está corriendo tras restaurar" >&2; rc=1 ;;
+            *) echo "⚠ VPS: no pude consultar el contenedor $VPS_CONTAINER (no verificado)" >&2; rc=1 ;;
+          esac
+        fi
+        for t in $T_ACT; do
+          case "$(vps_unidad_estado "$t")" in
+            activo) ;;
+            inactivo) echo "⚠ VPS: el timer $t NO está activo tras restaurar" >&2; rc=1 ;;
+            *) echo "⚠ VPS: no pude consultar $t (no verificado)" >&2; rc=1 ;;
+          esac
+        done
+        for par in $(for t in $T_HAB; do echo "$t=habilitado"; done; for t in $T_HABRT; do echo "$t=habilitado-runtime"; done
+                     for t in $T_DESHAB; do echo "$t=deshabilitado"; done); do
+          t="${par%%=*}"; quiero="${par#*=}"; e="$(vps_unidad_habilitada "$t")"
+          if [ "$e" = "?" ]; then echo "⚠ VPS: no pude consultar si $t está habilitado (no verificado)" >&2; rc=1
+          elif [ "$e" != "$quiero" ]; then echo "⚠ VPS: el timer $t quedó $e y estaba $quiero" >&2; rc=1; fi
+        done
+        vps_flag_puesto; case $? in
+          0) echo "⚠ VPS: el flag $VPS_FLAG SIGUE puesto" >&2; rc=1 ;;
+          1) ;;
+          *) echo "⚠ VPS: no pude consultar el flag $VPS_FLAG (no verificado)" >&2; rc=1 ;;
+        esac
+      fi
+    fi
+    [ "$rc" = "0" ] && rm -f "$VPS_STATE"   # ciclo cerrado: el próximo `on` registra de nuevo
     if [ "$rc" = "0" ]; then echo "kill-switch OFF — Hermes restaurado y VERIFICADO ($AMBITO)"
     else echo "✗ kill-switch OFF PARCIAL — la restauración NO quedó confirmada; revisa los avisos ($AMBITO)"; fi
     log "OFF — resultado rc=$rc"
     exit $rc
     ;;
   status)
+    # rc: 0 = estado confirmado; 1 = indeterminado (algo no se pudo consultar). Nunca "ok" a ciegas.
+    rc=0
     if [ -f "$FLAG" ]; then echo "flag: ON ($FLAG)"; else echo "flag: off"; fi
     snapshot_lctl
-    if [ "$LCTL_OK" != "0" ]; then echo "gateway Mac: (launchctl list falló, no confirmado)"
+    if [ "$LCTL_OK" != "0" ]; then echo "gateway Mac: (launchctl list falló, no confirmado)"; rc=1
     elif gateway_cargado; then echo "gateway Mac: cargado"; else echo "gateway Mac: NO cargado"; fi
+    [ -f "$VPS_STATE" ] && echo "registro del estado previo: $VPS_STATE (ciclo on/off abierto)"
     if [ "$VPS" = "1" ]; then
       valida_vps
       if [ "$DRY" = "1" ]; then echo "vps hermes: (dry, no comprobado)"
-      elif ! vps_reachable; then echo "vps hermes ($SSH_HOST): INACCESIBLE (no confirmado)"
-      elif vps_hermes_up; then echo "vps hermes ($SSH_HOST): corriendo"
-      else echo "vps hermes ($SSH_HOST): parado"; fi
+      elif ! vps_reachable; then echo "vps hermes ($SSH_HOST): INACCESIBLE (no confirmado)"; rc=1
+      else
+        vps_hermes_up; case $? in
+          0) echo "vps hermes ($SSH_HOST): corriendo" ;;
+          1) echo "vps hermes ($SSH_HOST): parado" ;;
+          *) echo "vps hermes ($SSH_HOST): (no pude consultar)"; rc=1 ;;
+        esac
+        for t in $VPS_TIMERS; do
+          a="$(vps_unidad_estado "$t")"; h="$(vps_unidad_habilitada "$t")"
+          [ "$a" = "?" ] && { a="(no pude consultar)"; rc=1; }
+          [ "$h" = "?" ] && { h="(no pude consultar)"; rc=1; }
+          echo "vps $t: $a, $h"
+        done
+        vps_flag_puesto; case $? in
+          0) echo "vps flag: ON ($VPS_FLAG)" ;;
+          1) echo "vps flag: off" ;;
+          *) echo "vps flag: (no pude consultar)"; rc=1 ;;
+        esac
+      fi
     fi
+    exit $rc
     ;;
   *)
     echo "uso: kill-switch.sh [on|off|status]  (KILL_DRY_RUN=1 para simular)" >&2

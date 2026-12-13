@@ -90,5 +90,63 @@ class T(unittest.TestCase):
         self.fila_con(headers={"authorization": "Bearer CLAVE-QUE-NO-DEBE-SALIR", "x-alma-origen": "hermes"})
         self.assertNotIn("CLAVE-QUE-NO-DEBE-SALIR", open(ru.RUTA).read())
 
+    # --- 13/12: un fallo al escribir la traza no tumba el proxy, pero DEJA CONSTANCIA ---
+    def _con_ruta_rota(self, llamadas=2):
+        import contextlib, io
+        d = tempfile.mkdtemp()
+        tapon = os.path.join(d, "soy-un-fichero"); open(tapon, "w").close()
+        ruta_ok, estado_ok = ru.RUTA, ru.ESTADO
+        ru.RUTA = os.path.join(tapon, "uso.jsonl")          # su "directorio" es un fichero: falla
+        ru.ESTADO = os.path.join(d, "uso.error.json")
+        ru._FALLOS.clear()
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err):
+                for _ in range(llamadas):
+                    asyncio.run(ru.registro.async_log_success_event(kwargs(), Resp(), None, None))
+        finally:
+            ru.RUTA = ruta_ok
+            estado = ru.ESTADO; ru.ESTADO = estado_ok
+        return err.getvalue(), estado
+    def test_fallo_de_escritura_deja_estado_con_ultimo_error_y_hora(self):
+        _, estado = self._con_ruta_rota()
+        e = json.load(open(estado))
+        self.assertTrue(e["ultimo_error"])
+        self.assertTrue(e["ts"])
+        self.assertEqual(sum(e["contador"].values()), 2)
+        self.assertEqual(oct(os.stat(estado).st_mode & 0o777), "0o600")
+    def test_fallo_de_escritura_avisa_por_stderr_una_vez_por_tipo(self):
+        err, _ = self._con_ruta_rota(llamadas=3)
+        self.assertEqual(len([l for l in err.splitlines() if "registro_uso" in l]), 1, err)
+    def test_fallo_al_construir_la_fila_tambien_queda_constancia(self):
+        d = tempfile.mkdtemp(); estado_ok, fila_ok = ru.ESTADO, ru._fila
+        ru.ESTADO = os.path.join(d, "uso.error.json"); ru._FALLOS.clear()
+        def rota(*a, **k): raise RuntimeError("SECRETO-EN-EL-MENSAJE")
+        ru._fila = rota
+        try:
+            import contextlib, io
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                asyncio.run(ru.registro.async_log_failure_event(kwargs(), None, None, None))
+        finally:
+            ru._fila = fila_ok; estado = ru.ESTADO; ru.ESTADO = estado_ok
+        e = json.load(open(estado))
+        self.assertEqual(e["ultimo_error"], "RuntimeError")
+        self.assertNotIn("SECRETO-EN-EL-MENSAJE", open(estado).read() + err.getvalue())
+
+    # --- careo infra r1 (nº13): el temporal del estado es único por proceso ---
+    def test_estado_no_pisa_el_temporal_de_otro_proceso(self):
+        d = tempfile.mkdtemp(); estado_ok = ru.ESTADO
+        ru.ESTADO = os.path.join(d, "uso.error.json"); ru._FALLOS.clear()
+        ajeno = ru.ESTADO + ".tmp"            # el nombre fijo que usaría otro proceso a la vez
+        with open(ajeno, "w") as f: f.write("AJENO")
+        try:
+            ru._fallo(OSError("x"), "escribir")
+        finally:
+            estado = ru.ESTADO; ru.ESTADO = estado_ok
+        self.assertEqual(json.load(open(estado))["ultimo_error"], "OSError")
+        self.assertEqual(open(ajeno).read(), "AJENO")   # ni truncado ni renombrado
+        self.assertEqual(sorted(os.listdir(d)), ["uso.error.json", "uso.error.json.tmp"])  # sin restos propios
+        self.assertEqual(oct(os.stat(estado).st_mode & 0o777), "0o600")
+
 if __name__ == "__main__":
     unittest.main()

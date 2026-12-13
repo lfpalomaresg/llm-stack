@@ -7,8 +7,11 @@ Este callback anota cada petición del proxy y `aprender.sh` lo agrega.
 
 Frontera de datos: NUNCA se escribe el contenido (ni prompts, ni respuestas, ni el
 mensaje de error, que puede citar el prompt). Solo alias, modelo, éxito, clase de error,
-latencia, tokens y coste. Cualquier fallo del callback se traga: el proxy no puede caer
-por culpa del registro.
+latencia, tokens y coste. Cualquier fallo del callback se contiene: el proxy no puede caer
+por culpa del registro. Pero no en silencio (13/12): cada fallo suma en un contador por tipo,
+el primero de cada tipo deja UNA línea en stderr, y el último error (solo su clase, nunca el
+mensaje) con su hora queda en `uso.error.json` junto a la traza (REGISTRO_USO_ESTADO) para que
+un chequeo externo lo vea.
 
 Se carga desde `litellm.config.yaml` → `litellm_settings.callbacks: registro_uso.registro`.
 Tests: `test-registro-uso.py`.
@@ -16,6 +19,8 @@ Tests: `test-registro-uso.py`.
 import json
 import os
 import re
+import sys
+import tempfile
 import time
 
 from litellm.integrations.custom_logger import CustomLogger
@@ -23,6 +28,50 @@ from litellm.integrations.custom_logger import CustomLogger
 RUTA = os.environ.get(
     "REGISTRO_USO_PATH", os.path.expanduser("~/.local/state/litellm/uso.jsonl")
 )
+ESTADO = os.environ.get(
+    "REGISTRO_USO_ESTADO", os.path.join(os.path.dirname(RUTA), "uso.error.json")
+)
+_FALLOS = {}  # clase de error -> veces (vida del proceso)
+
+
+def _fallo(error, donde):
+    """Deja constancia de un fallo del registro sin propagarlo. Solo la CLASE del error:
+    el mensaje puede citar el prompt o una ruta con datos."""
+    try:
+        tipo = type(error).__name__
+        _FALLOS[tipo] = _FALLOS.get(tipo, 0) + 1
+        if _FALLOS[tipo] == 1:
+            try:
+                sys.stderr.write(
+                    f"registro_uso: no pude anotar la traza ({donde}: {tipo}); "
+                    f"el proxy sigue. Estado en {ESTADO}\n"
+                )
+            except Exception:
+                pass
+        estado = {
+            "ultimo_error": tipo,
+            "donde": donde,
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "contador": dict(_FALLOS),
+        }
+        carpeta = os.path.dirname(ESTADO) or "."
+        os.makedirs(carpeta, exist_ok=True)
+        # Temporal ÚNICO por escritura (mkstemp, 0600, mismo directorio → replace atómico):
+        # dos procesos que fallan a la vez no se truncan ni se renombran el temporal (careo nº13).
+        fd, tmp = tempfile.mkstemp(prefix=os.path.basename(ESTADO) + ".", suffix=".tmp", dir=carpeta)
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write(json.dumps(estado, ensure_ascii=False) + "\n")
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, ESTADO)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except Exception:
+        pass  # ni el aviso puede tumbar el proxy; el stderr del primer fallo ya salió
 
 
 def _get(d, *claves):
@@ -123,22 +172,22 @@ def _anotar(fila):
         fd = os.open(RUTA, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         with os.fdopen(fd, "a") as f:
             f.write(json.dumps(fila, ensure_ascii=False) + "\n")
-    except Exception:
-        pass
+    except Exception as e:
+        _fallo(e, "escribir")
 
 
 class RegistroUso(CustomLogger):
     async def async_log_success_event(self, kwargs, response_obj, start_time, end_time):
         try:
             _anotar(_fila(kwargs, response_obj, start_time, end_time, True))
-        except Exception:
-            pass
+        except Exception as e:
+            _fallo(e, "fila")
 
     async def async_log_failure_event(self, kwargs, response_obj, start_time, end_time):
         try:
             _anotar(_fila(kwargs, response_obj, start_time, end_time, False))
-        except Exception:
-            pass
+        except Exception as e:
+            _fallo(e, "fila")
 
 
 registro = RegistroUso()
