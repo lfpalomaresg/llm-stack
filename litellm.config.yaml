@@ -103,6 +103,21 @@ model_list:
       api_base: http://localhost:1234/v1
       api_key: lm-studio
 
+  # 2026-12-13 (OK operador): Muse Glimmer 30B (Meta, Apache 2.0) · documentos sensibles en local.
+  # Batería ampliada 13/12 (10 casos por prueba + 8 GM reales de noviembre): 10/10 en herramientas,
+  # corrección tras error, factura→JSON y cálculo hotelero; visión 32/32. Qwen 9B: cálculo 5/10,
+  # visión 28/32 (lee «1.178» como 1,178). Lento (10-50 s) y 18 GB: SOLO bajo demanda, se descarga
+  # a los 10 min sin uso (ttl en la petición). NO en opencode (expose:false; incidente GPU 21/08).
+  # Sin trabajo asignado hasta R8 de Alma.
+  - model_name: local-documentos
+    litellm_params:
+      model: openai/muse-glimmer-30b
+      api_base: http://localhost:1234/v1
+      api_key: lm-studio
+      timeout: 600
+      extra_body:
+        ttl: 600
+
   # ── GRATIS vía Antigravity CLI (agy-bridge, localhost:4010) ────
   # agy no tiene modo servidor — agy-bridge.py es un puente HTTP compatible
   # con OpenAI que lo expone como modelo de verdad (21/08). Necesario para que
@@ -237,6 +252,17 @@ model_list:
   - model_name: cloud-pro-legacy
     litellm_params:
       model: openrouter/deepseek/deepseek-v4-pro   # $0.21/$0.42 por M · 1M ctx
+      api_key: os.environ/OPENROUTER_API_KEY
+      extra_body:
+        provider:
+          data_collection: deny
+
+  # 2026-12-11 RESERVA (OK operador): Qwen4-35B-A3B, sin cablear en ningun frontend. A/B agentico 11/12:
+  # 9/9 como dpsk-1017 y mismo coste; algo mas lento y 3 errores de API reintentados. Alternativa si
+  # DeepSeek falla o sube de precio. Local NO cabe (MLX 4 bits ~32 GB en un Mac de 36 GB).
+  - model_name: cloud-qwen4-reserva
+    litellm_params:
+      model: openrouter/qwen/qwen4-35b-a3b   # $0.024/$0.144 por M · 1M ctx
       api_key: os.environ/OPENROUTER_API_KEY
       extra_body:
         provider:

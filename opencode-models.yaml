@@ -41,6 +41,14 @@ local-uncensored:
   reasoning: true
   limit: { context: 32768, output: 8192 }
 
+cloud-qwen4-reserva:
+  name: "Qwen4-35B-A3B · reserva en nube (sin cablear)"
+  expose: false
+
+local-documentos:
+  name: "Muse Glimmer 30B · documentos sensibles (JIT, 18 GB)"
+  expose: false
+
 local-reasoner:
   name: "gpt-oss-20b · razonamiento pesado local (JIT)"
   tool_call: true

@@ -19,6 +19,7 @@
 | `local-reasoner` | gpt-oss-20b | 12 GB | careo local, revisor principal (rutina y duro) |
 | `local-reviewer-ms` | Phi-4-reasoning-plus | 8 GB | careo local `--duro` y suplente |
 | `local-uncensored` | Josiefied-Qwen3-30B-A3B | 17 GB | auditoría de código, red-team de seguridad, round de automejora |
+| `local-documentos` | Muse Glimmer 30B (Meta) | 18 GB | documentos sensibles con números o imagen (facturas, GM, PDF); JIT con descarga a 10 min, oculto en opencode; desde 13/12, sin trabajo hasta R8 de Alma |
 | `local-embed` | Qwen3-Embedding-0.6B | 0,6 GB | embeddings |
 | `gpt-oss-free` · `auditor-free` | gpt-oss-120B vía agy-bridge (:4010) | — | nube gratis |
 | `cloud-agentic` · `cloud-coder-value` · `cloud-megacontext` · `cloud-reasoning` | DeepSeek-V4.1-Flash-1017 (OpenRouter) | — | primario de opencode y Hermes |
@@ -1059,3 +1060,21 @@ rápido en el bucle de herramientas y cuesta menos; M3.1 Flash solo gana en el c
 rápido). M3.1 Flash se queda en `cloud-vision`. Nota: con `auto`, a veces toca un host fp4 lento (E17); no compensa fijar
 Fireworks (×2-3 de coste y errores de API). `bench-nov.py`, `bench-agente.py` y `bench-coder-or.py` mandan ya
 `data_collection: deny` siempre. Resultados en `bench-minimax/agente/` y `bench-minimax/nov/`.
+
+## 30. Qwen4-35B-A3B: reserva en nube, no local — 2026-12-11 (OK operador: alias de reserva)
+
+**Local, descartado:** son 35B con 3B activos más 20B de embeddings n-gram y 2B de MTP (57B). La versión MLX
+de 4 bits ocupa ~32 GB y se ha medido con 35-36 GB de pico; el Mac tiene 36 GB. No hay 9B ni 27B anunciados.
+**Nube (`qwen/qwen4-35b-a3b`, 0,024/0,144 $ por M, 1M ctx):**
+
+| | Qwen4-35B-A3B | dpsk-1017 | GLM-5.3 |
+|---|---|---|---|
+| `bench-coder-or.py` (2 rondas) | 6/6 · 6/6, ~180 tok/tarea, ~65 tok/s | 6/6 · 6/6, ~307, ~125-150 | 6/6 · 6/6, ~300, ~140-175 |
+| `bench-agente.py` (3 tareas × 3) | 9/9 · 0,0066 $ · 10,1 s · 3 errores API reintentados | 9/9 · 0,0067 $ · 7,0 s · 0 | 8/9 · 0,0769 $ · 23,7 s · 0 |
+
+El fallo de GLM-5.3 (t3 r1) se cortó al tercer turno con ~8.100 tokens de salida, junto al tope de 8.000 del
+arnés: probable corte del banco, sin comprobar. **Veredicto:** empate Qwen4/dpsk-1017 en aciertos y coste; sin
+motivo para cambiar el primario. **Aplicado:** alias `cloud-qwen4-reserva` en LiteLLM (24 alias), sin cablear en
+ningún frontend, con `data_collection: deny`; copia `litellm.config.yaml.bak.20261211-qwen4`; LiteLLM recargado
+con `launchctl kickstart` (explorador residente intacto) y verificado: responden el alias nuevo y `cloud-agentic`.
+Registros: `informes/bench-qwen4-vs-glm53-dpsk-20261210/` y `bench-minimax/agente/ab-qwen4-20261211/`.
