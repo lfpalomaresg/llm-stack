@@ -76,7 +76,7 @@ esac
 exit 0
 EOF
 chmod +x "$TMP/fake-lctl" "$TMP/fake-ssh"
-export KILL_VPS_STATE="$TMP/estado" FAKE_MAC="$M" FAKE_VPS="$V"
+export KILL_VPS_STATE="$TMP/estado" FAKE_MAC="$M" FAKE_VPS="$V" KILL_LOCK="$TMP/lock" KILL_LOCK_ESPERA=2
 export KILL_LAUNCHCTL="$TMP/fake-lctl" KILL_SSH_CMD="$TMP/fake-ssh"
 GW=test.fake.gateway
 # Estado de partida típico: gateway cargado y habilitado; hermes arriba; alma-relevo y
@@ -385,5 +385,155 @@ out=$(KILL_VPS=1 sh "$KS" off 2>&1); rc=$?
 [ -e "$V/enabled/alma-relevo.timer" ] && fail "off NO debe habilitar de forma persistente lo que era runtime"
 [ -e "$V/enabled-rt/alma-relevo.timer" ] || fail "off deberia restaurar la habilitación runtime"
 [ "$rc" -eq 0 ] || fail "off con runtime restaurado deberia salir 0 (rc=$rc, $out)"; ok
+
+# ===================== R8 (14/12): pendientes del careo r3 =====================
+# 32) (a) timers añadidos entre dos `on`: el 2º on registra su estado previo ANTES de cortarlos
+#     y off los restaura (antes: cortados sin registro y off decía VERIFICADO).
+reset_estado
+KILL_VPS=1 KILL_VPS_TIMERS="alma-relevo.timer" sh "$KS" on >/dev/null 2>&1
+grep -q "mia-soho-sync" "$KILL_VPS_STATE" && fail "precondición: el 1er on no debía registrar mia-soho-sync"
+[ -e "$V/active/mia-soho-sync.timer" ] || fail "precondición: el 1er on no debía tocar mia-soho-sync"
+out=$(KILL_VPS=1 sh "$KS" on 2>&1); rc=$?
+[ "$rc" -eq 0 ] || fail "2º on con timers añadidos deberia verificar (rc=$rc, $out)"
+grep -qx "timer mia-soho-sync.timer activo habilitado" "$KILL_VPS_STATE" || fail "2º on deberia registrar el timer añadido ($(cat "$KILL_VPS_STATE"))"
+grep -qx "timer puente.timer inactivo deshabilitado" "$KILL_VPS_STATE" || fail "2º on deberia registrar puente.timer ($(cat "$KILL_VPS_STATE"))"
+grep -qx "timer alma-relevo.timer activo habilitado" "$KILL_VPS_STATE" || fail "2º on debe conservar lo ya registrado ($(cat "$KILL_VPS_STATE"))"
+[ "$(tail -n 1 "$KILL_VPS_STATE")" = "fin" ] || fail "el registro completado debe acabar en fin ($(cat "$KILL_VPS_STATE"))"
+[ "$(grep -c '^fin$' "$KILL_VPS_STATE")" = 1 ] || fail "el registro completado debe tener un solo fin ($(cat "$KILL_VPS_STATE"))"
+[ -e "$V/active/mia-soho-sync.timer" ] && fail "2º on deberia cortar el timer añadido"
+out=$(KILL_VPS=1 sh "$KS" off 2>&1); rc=$?
+[ "$rc" -eq 0 ] || fail "off tras ampliar los timers deberia restaurar y salir 0 (rc=$rc, $out)"
+[ -e "$V/active/mia-soho-sync.timer" ] && [ -e "$V/enabled/mia-soho-sync.timer" ] || fail "off deberia restaurar el timer añadido"
+[ -e "$V/active/puente.timer" ] && fail "off no debe encender puente.timer"; ok
+# 32b) off con un timer de la lista que NO está en el registro: no lo arranca, lo nombra y sale !=0
+reset_estado; KILL_VPS=1 sh "$KS" on >/dev/null 2>&1
+grep -v "^timer mia-soho-sync.timer" "$KILL_VPS_STATE" > "$TMP/r"; mv "$TMP/r" "$KILL_VPS_STATE"
+out=$(KILL_VPS=1 sh "$KS" off 2>&1); rc=$?
+[ "$rc" -ne 0 ] || fail "off con un timer sin registrar no puede salir 0 ($out)"
+echo "$out" | grep -q "mia-soho-sync.timer" || fail "off deberia nombrar el timer sin registrar ($out)"
+[ -e "$V/active/mia-soho-sync.timer" ] && fail "off no debe arrancar un timer sin registro"
+[ -e "$V/active/alma-relevo.timer" ] || fail "off deberia restaurar igualmente lo registrado"; ok
+# 32c) 2º on cuya captura de lo añadido falla: registro INVÁLIDO (off no arranca nada)
+reset_estado; KILL_VPS=1 KILL_VPS_TIMERS="alma-relevo.timer" sh "$KS" on >/dev/null 2>&1
+printf 'systemctl is-enabled mia-soho-sync.timer\n' > "$V/failon"
+out=$(KILL_VPS=1 sh "$KS" on 2>&1); rc=$?; rm -f "$V/failon"
+[ "$rc" -ne 0 ] || fail "2º on con captura fallida no puede salir 0 ($out)"
+grep -q "^invalido" "$KILL_VPS_STATE" || fail "captura fallida al completar deberia invalidar el registro ($(cat "$KILL_VPS_STATE"))"; ok
+# 32d) on solo-Mac y después on con VPS: se registran contenedor y timers; off los restaura
+reset_estado; KILL_VPS=0 sh "$KS" on >/dev/null 2>&1
+out=$(KILL_VPS=1 sh "$KS" on 2>&1); rc=$?
+[ "$rc" -eq 0 ] || fail "on con VPS tras un on solo-Mac deberia verificar (rc=$rc, $out)"
+grep -qx "contenedor corriendo" "$KILL_VPS_STATE" || fail "deberia registrar el contenedor ($(cat "$KILL_VPS_STATE"))"
+out=$(KILL_VPS=1 sh "$KS" off 2>&1); rc=$?
+[ "$rc" -eq 0 ] || fail "off tras on solo-Mac + on VPS deberia salir 0 (rc=$rc, $out)"
+[ -e "$V/hermes" ] && [ -e "$V/active/alma-relevo.timer" ] || fail "off deberia restaurar contenedor y timers"; ok
+
+# 33) (b) KILL_VPS=0 on: el flag local dice «solo Mac» (el guard no debe tocar el VPS); un on con
+#     VPS lo amplía y un on solo-Mac posterior NO lo rebaja.
+reset_estado; KILL_VPS=0 sh "$KS" on >/dev/null 2>&1
+[ "$(cat "$KILL_FLAG")" = "ambito=mac" ] || fail "on solo-Mac deberia marcar el flag como ambito=mac ($(cat "$KILL_FLAG"))"
+KILL_VPS=1 sh "$KS" on >/dev/null 2>&1
+[ "$(cat "$KILL_FLAG")" = "ambito=mac+vps" ] || fail "on con VPS deberia marcar ambito=mac+vps ($(cat "$KILL_FLAG"))"
+KILL_VPS=0 sh "$KS" on >/dev/null 2>&1
+[ "$(cat "$KILL_FLAG")" = "ambito=mac+vps" ] || fail "un on solo-Mac no debe rebajar el ámbito ($(cat "$KILL_FLAG"))"; ok
+# 33b) ciclo solo-Mac cerrado con un off normal (con VPS): restaura el Mac, NO toca contenedor ni timers, rc 0
+reset_estado; KILL_VPS=0 sh "$KS" on >/dev/null 2>&1; : > "$V/log"
+out=$(KILL_VPS=1 sh "$KS" off 2>&1); rc=$?
+[ "$rc" -eq 0 ] || fail "off de un ciclo solo-Mac deberia salir 0 (rc=$rc, $out)"
+[ -e "$M/loaded/$GW" ] || fail "off deberia restaurar el gateway"
+grep -qE "docker (start|stop)|systemctl (start|stop|enable|disable)" "$V/log" && fail "off de un ciclo solo-Mac no debe tocar el VPS ($(cat "$V/log"))"
+[ -f "$KILL_VPS_STATE" ] && fail "off verificado deberia cerrar el ciclo"; ok
+
+# 34) (c) off que no puede borrar el registro: NO anuncia éxito (el próximo on reutilizaría una
+#     captura vieja) y lo dice.
+reset_estado; mkdir -p "$TMP/regdir"
+KILL_VPS=1 KILL_VPS_STATE="$TMP/regdir/estado" sh "$KS" on >/dev/null 2>&1
+chmod 500 "$TMP/regdir"
+out=$(KILL_VPS=1 KILL_VPS_STATE="$TMP/regdir/estado" sh "$KS" off 2>&1); rc=$?
+chmod 700 "$TMP/regdir"
+[ -f "$TMP/regdir/estado" ] || fail "precondición: el registro debía seguir ahí"
+[ "$rc" -ne 0 ] || fail "off sin poder borrar el registro no puede salir 0 ($out)"
+echo "$out" | grep -q "VERIFICADO" && fail "off sin borrar el registro no puede decir VERIFICADO ($out)"
+echo "$out" | grep -q "registro" || fail "off deberia decir que no pudo borrar el registro ($out)"; ok
+
+# 35) la poda de Soho (mia-soho-poda.timer) queda FUERA del corte por defecto: la retención no se pausa
+out=$(KILL_DRY_RUN=1 KILL_VPS=1 sh "$KS" on 2>&1)
+echo "$out" | grep -q "mia-soho-poda" && fail "el kill-switch no debe parar la poda de Soho ($out)"; ok
+
+# ===================== careo R8 r1 =====================
+# 36) (nº1) on/off serializados: con el cerrojo en manos de un proceso VIVO, off no hace nada (rc!=0)
+#     y on, tras esperar, corta igualmente (el freno manda) pero avisa PARCIAL; un cerrojo huérfano
+#     (pid muerto) se recupera.
+reset_estado; KILL_VPS=1 sh "$KS" on >/dev/null 2>&1
+sleep 30 & VIVO=$!
+mkdir -p "$KILL_LOCK"; echo "$VIVO" > "$KILL_LOCK/pid"
+: > "$M/log"; out=$(KILL_VPS=1 sh "$KS" off 2>&1); rc=$?
+[ "$rc" -ne 0 ] || fail "off con el cerrojo ocupado no puede salir 0 ($out)"
+grep -qE "bootstrap|enable" "$M/log" && fail "off con el cerrojo ocupado no debe restaurar nada ($(cat "$M/log"))"
+echo "$out" | grep -qi "en curso" || fail "off deberia decir que hay otra operación en curso ($out)"
+[ -f "$KILL_VPS_STATE" ] || fail "off bloqueado no debe tocar el registro"
+reset_estado
+out=$(KILL_VPS=1 sh "$KS" on 2>&1); rc=$?
+[ -e "$M/loaded/$GW" ] && fail "on con el cerrojo ocupado debe cortar igualmente ($out)"
+[ "$rc" -ne 0 ] || fail "on sin cerrojo no puede salir 0 ($out)"
+# (careo R8 r2, nº2) sin cerrojo NO se toca el registro compartido: se marca «corte sin captura»
+[ -f "$KILL_VPS_STATE" ] && fail "on sin cerrojo no debe escribir el registro ($(cat "$KILL_VPS_STATE"))"
+[ -e "$KILL_VPS_STATE.sin-captura" ] || fail "on sin cerrojo deberia dejar la marca de corte sin captura"
+kill "$VIVO" 2>/dev/null; wait "$VIVO" 2>/dev/null
+[ "$(cat "$KILL_LOCK/pid" 2>/dev/null)" = "$VIVO" ] || fail "on no debe robar un cerrojo vivo"
+# con la marca de corte sin captura, off no da nada por restaurado aunque haya registro
+reset_estado; reg_completo; : > "$KILL_VPS_STATE.sin-captura"
+out=$(KILL_VPS=1 sh "$KS" off 2>&1); rc=$?
+[ "$rc" -ne 0 ] || fail "off con la marca de corte sin captura no puede salir 0 ($out)"
+echo "$out" | grep -q "sin-captura" || fail "off deberia nombrar la marca ($out)"
+rm -f "$KILL_VPS_STATE.sin-captura"
+reset_estado; KILL_VPS=1 sh "$KS" on >/dev/null 2>&1          # el pid del cerrojo ya está muerto
+out=$(KILL_VPS=1 sh "$KS" off 2>&1); rc=$?
+[ "$rc" -eq 0 ] || fail "con el cerrojo huérfano off deberia recuperarlo y salir 0 (rc=$rc, $out)"
+[ -e "$KILL_LOCK" ] && fail "off deberia soltar el cerrojo al terminar"; ok
+# 37) (nº2) el flag se escribe de forma atómica (temporal + mv): nunca se ve vacío a medias
+reset_estado; : > "$M/log"
+KILL_VPS=0 sh "$KS" on >/dev/null 2>&1
+ls "$TMP" | grep -q "FLAG\.tmp" && fail "no debe quedar el temporal del flag"
+[ "$(cat "$KILL_FLAG")" = "ambito=mac" ] || fail "flag solo-Mac ($(cat "$KILL_FLAG"))"
+grep -q 'printf .*> "\$FLAG"' "$KS" && fail "el flag no debe escribirse truncando en sitio"; ok
+
+# 38) (careo R8 r2, nº3) cerrojo sin pid o con pid basura (proceso muerto entre mkdir y pid): se recupera
+for basura in "" "no-es-un-pid"; do
+  reset_estado; KILL_VPS=1 sh "$KS" on >/dev/null 2>&1
+  mkdir -p "$KILL_LOCK"; rm -f "$KILL_LOCK/pid"; [ -n "$basura" ] && echo "$basura" > "$KILL_LOCK/pid"
+  out=$(KILL_LOCK_ESPERA=5 KILL_VPS=1 sh "$KS" off 2>&1); rc=$?
+  [ "$rc" -eq 0 ] || fail "cerrojo con pid [$basura] deberia recuperarse (rc=$rc, $out)"
+done; ok
+# 39) (careo R8 r2, nº1) el ámbito Mac+VPS se publica DESPUÉS de registrar el VPS: en el momento de
+#     consultar el contenedor el flag aún no dice mac+vps (el guard no cortaría antes de la captura).
+reset_estado
+cat > "$TMP/ssh-espia" <<EOF
+#!/bin/sh
+for a; do cmd="\$a"; done
+case "\$cmd" in *"docker ps --format"*) cat "$KILL_FLAG" >> "$TMP/flag-en-captura" 2>/dev/null || echo NADA >> "$TMP/flag-en-captura" ;; esac
+exec "$TMP/fake-ssh" "\$@"
+EOF
+chmod +x "$TMP/ssh-espia"; rm -f "$TMP/flag-en-captura"
+KILL_VPS=1 KILL_SSH_CMD="$TMP/ssh-espia" sh "$KS" on >/dev/null 2>&1
+[ "$(head -n 1 "$TMP/flag-en-captura")" != "ambito=mac+vps" ] || fail "durante la captura el flag ya decía mac+vps"
+[ "$(cat "$KILL_FLAG")" = "ambito=mac+vps" ] || fail "al acabar el on el flag deberia decir mac+vps ($(cat "$KILL_FLAG"))"; ok
+
+# 40) (careo R8 r3, nº1) ampliación capturada pero NO escrita (falla el mv del temporal): el
+#     registro viejo (solo-Mac) no puede pasar por válido: marca .sin-captura y off no da éxito.
+reset_estado; mkdir -p "$TMP/rd"; KILL_VPS=0 KILL_VPS_STATE="$TMP/rd/estado" sh "$KS" on >/dev/null 2>&1
+mkdir -p "$TMP/rd/estado.tmp.bloq"
+cat > "$TMP/mv-roto" <<'EOF'
+#!/bin/sh
+case "$*" in *estado.tmp.*) exit 1 ;; esac
+exec /bin/mv "$@"
+EOF
+chmod +x "$TMP/mv-roto"; mkdir -p "$TMP/mvbin"; cp "$TMP/mv-roto" "$TMP/mvbin/mv"
+out=$(PATH="$TMP/mvbin:$PATH" KILL_VPS=1 KILL_VPS_STATE="$TMP/rd/estado" sh "$KS" on 2>&1); rc=$?
+[ "$rc" -ne 0 ] || fail "on con la ampliación sin escribir no puede salir 0 ($out)"
+[ -e "$TMP/rd/estado.sin-captura" ] || fail "on con la ampliación sin escribir deberia dejar la marca .sin-captura"
+out=$(KILL_VPS=1 KILL_VPS_STATE="$TMP/rd/estado" sh "$KS" off 2>&1); rc=$?
+[ "$rc" -ne 0 ] || fail "off tras una ampliación sin registro no puede salir 0 ($out)"
+[ -f "$TMP/rd/estado" ] || fail "off no debe borrar el registro en ese caso"; ok
 
 echo "OK — $N/$N kill-switch"

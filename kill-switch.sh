@@ -8,6 +8,10 @@
 #     hubiera disparado, y deja un flag en el VPS (/var/lib/alma/KILL) que los propios servicios
 #     consultan (soho-sync.sh y eco.sh salen sin hacer nada si existe) (13/12).
 #     mia-voz.service NO se toca: es a demanda del operador, no autónomo (decisión pendiente).
+#     mia-soho-poda.timer NO se toca A PROPÓSITO (R8, 14/12): solo borra en local las copias de Soho
+#     de más de 72 h (`soho-sync.sh --solo-poda`, nunca llama a rclone); la retención no se pausa.
+# Disparo remoto (R8): kill-remoto.py (launchd, ntfy) ejecuta `kill-switch.sh on` ante «ALMA KILL ON»
+#     desde el móvil. Solo enciende; `off` siempre en el Mac.
 # Tras actuar, comprueba el ESTADO REAL y sale !=0 con mensaje honesto si el freno no quedó aplicado.
 # «No pude consultar» (SSH caído, rc 255, docker/systemctl sin respuesta) NUNCA cuenta como
 # «parado»: es un freno NO verificado (rc!=0) (careo infra r1, nº2).
@@ -20,7 +24,13 @@
 #   timer <unidad> <activo|inactivo> <habilitado|deshabilitado>   (solo con VPS)
 #   invalido <motivo>     ← si alguna consulta falló: el registro NO vale para restaurar
 #   fin                   ← sin esta línea el registro está incompleto (= inválido)
-# Un `on` repetido NO pisa un registro existente (se perdería qué había que restaurar).
+# Un `on` repetido NO pisa un registro existente (se perdería qué había que restaurar); si trae
+# unidades que el registro aún no tiene (KILL_VPS_TIMERS ampliado, o un `on` con VPS tras uno
+# solo-Mac), las REGISTRA antes de cortarlas y las añade al registro (R8, 14/12). Si no puede,
+# el registro queda inválido o sin ellas, y `off` lo dice (rc!=0) en vez de darlo por restaurado.
+# FLAG LOCAL con ámbito (R8): `ambito=mac+vps` o `ambito=mac` (KILL_VPS=0). guard-hermes-crons.sh
+# solo re-corta Hermes del VPS si el ámbito NO es `ambito=mac` (un flag vacío o antiguo cuenta como
+# Mac+VPS). Un `on` solo-Mac nunca rebaja un ámbito más amplio ya puesto.
 # `off` restaura EXACTAMENTE eso: arranca el gateway/contenedor solo si estaban arriba, habilita
 # solo los timers que estaban habilitados y arranca solo los que estaban activos, y SOLO unidades
 # que estén en KILL_VPS_TIMERS (lista blanca). Sin registro, o con registro inválido, `off` quita
@@ -48,11 +58,51 @@ VPS_CONTAINER="${KILL_VPS_CONTAINER:-hermes}"
 VPS_TIMERS="${KILL_VPS_TIMERS-alma-relevo.timer mia-soho-sync.timer puente.timer}"
 VPS_FLAG="${KILL_VPS_FLAG:-/var/lib/alma/KILL}"
 VPS_STATE="${KILL_VPS_STATE:-$HOME/.hermes/kill-switch.vps-timers}"
+LOCK="${KILL_LOCK:-$HOME/.hermes/kill-switch.lock}"
+LOCK_ESPERA="${KILL_LOCK_ESPERA:-300}"
 # ConnectTimeout limita el establecer la conexión; ServerAlive* corta una conexión colgada (~10s).
 SSH_OPTS="-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=2"
 if [ "$VPS" = "1" ]; then AMBITO="Mac + VPS"; else AMBITO="Mac"; fi
 
 ts() { date "+%Y-%m-%d %H:%M:%S"; }
+# Cerrojo (careo R8 r1, nº1): on y off NO pueden solaparse (p. ej. una orden remota con un off
+# manual): leer, ampliar, actuar, verificar y borrar el registro van bajo un mismo cerrojo (mkdir
+# atómico + pid). Un cerrojo cuyo pid ya no vive se recupera. Sin cerrojo tras LOCK_ESPERA s:
+# `off` no hace nada (rc 1); `on` corta IGUALMENTE (el freno manda) pero sale PARCIAL.
+LOCK_MIO=0
+coge_cerrojo() {
+  [ "$DRY" = "1" ] && return 0
+  mkdir -p "$(dirname "$LOCK")" 2>/dev/null
+  n=0; vacio=0
+  while :; do
+    if mkdir "$LOCK" 2>/dev/null; then
+      if ! echo $$ > "$LOCK/pid" 2>/dev/null; then rmdir "$LOCK" 2>/dev/null; return 1; fi
+      LOCK_MIO=1
+      trap 'suelta_cerrojo' EXIT; trap 'suelta_cerrojo; exit 130' INT; trap 'suelta_cerrojo; exit 143' TERM
+      return 0
+    fi
+    otro="$(cat "$LOCK/pid" 2>/dev/null)"
+    case "$otro" in
+      ''|*[!0-9]*)
+        # Sin pid (o basura): o se está creando ahora mismo (ventana mkdir→pid) o su dueño murió en
+        # ella. Dos comprobaciones seguidas con 1 s de pausa = huérfano (careo R8 r2, nº3).
+        vacio=$((vacio+1))
+        if [ "$vacio" -ge 2 ]; then rm -f "$LOCK/pid" 2>/dev/null; rmdir "$LOCK" 2>/dev/null; vacio=0; continue; fi ;;
+      *)
+        vacio=0
+        if ! kill -0 "$otro" 2>/dev/null; then
+          rm -f "$LOCK/pid" 2>/dev/null; rmdir "$LOCK" 2>/dev/null; continue   # huérfano
+        fi ;;
+    esac
+    [ "$n" -ge "$LOCK_ESPERA" ] && return 1
+    n=$((n+1)); sleep 1
+  done
+}
+suelta_cerrojo() {
+  [ "$LOCK_MIO" = "1" ] || return 0
+  [ "$(cat "$LOCK/pid" 2>/dev/null)" = "$$" ] && { rm -f "$LOCK/pid"; rmdir "$LOCK"; } 2>/dev/null
+  LOCK_MIO=0
+}
 run() { if [ "$DRY" = "1" ]; then echo "DRY: $*"; else "$@"; fi; }
 log() { echo "$(ts) $*" >> "$LOG" 2>/dev/null || true; }
 # launchctl list capturado UNA vez: un fallo de la consulta NO debe contar como "ausente".
@@ -87,9 +137,18 @@ servicio_de() { case "$1" in *.timer) echo "${1%.timer}.service";; *) echo "";; 
 # Flag LOCAL: crea el directorio y comprueba el resultado. Sin flag, guard-hermes-crons no
 # re-corta lo que reaparezca: un fallo aquí es un freno incompleto (rc!=0), nunca silencio.
 FLAG_FAIL=0
-pon_flag() {
-  if [ "$DRY" = "1" ]; then echo "DRY: mkdir -p $(dirname "$FLAG") && touch $FLAG"; return 0; fi
-  if ! mkdir -p "$(dirname "$FLAG")" 2>/dev/null || ! touch "$FLAG" 2>/dev/null || [ ! -f "$FLAG" ]; then
+pon_flag() {   # $1 = 1 para publicar el ámbito Mac+VPS (solo tras registrar el VPS), 0 = solo Mac
+  if [ "${1:-0}" = "1" ]; then amb="ambito=mac+vps"
+  elif [ -f "$FLAG" ] && [ "$(cat "$FLAG" 2>/dev/null)" != "ambito=mac" ]; then amb=""   # no rebajar el ámbito
+  else amb="ambito=mac"; fi
+  if [ "$DRY" = "1" ]; then echo "DRY: mkdir -p $(dirname "$FLAG") && escribe ${amb:-(sin cambios)} en $FLAG"; return 0; fi
+  # Escritura ATÓMICA (careo R8 r1, nº2): temporal + mv. Truncar en sitio dejaría un instante el
+  # flag vacío, que el guard lee como Mac+VPS y cortaría el VPS en un kill solo-Mac.
+  ftmp="$FLAG.tmp.$$"
+  if ! mkdir -p "$(dirname "$FLAG")" 2>/dev/null \
+     || { if [ -n "$amb" ]; then ! { printf '%s\n' "$amb" > "$ftmp" && mv -f "$ftmp" "$FLAG"; }; else ! touch "$FLAG"; fi; } 2>/dev/null \
+     || [ ! -f "$FLAG" ]; then
+    rm -f "$ftmp" 2>/dev/null
     echo "⚠ Mac: NO pude crear el flag del kill-switch ($FLAG): el guard no podrá re-cortar" >&2
     FLAG_FAIL=1
   fi
@@ -201,6 +260,48 @@ captura_vps() {
     reg_add "timer $t $a $h"
   done
 }
+# Registro EXISTENTE (on repetido): las unidades de este `on` que el registro aún no tiene (timers
+# añadidos a KILL_VPS_TIMERS, o el contenedor si el ciclo empezó solo-Mac) se consultan ANTES de
+# cortarlas y se añaden antes del `fin`. Un registro sin `fin` (provisional) ya es inválido: no se toca.
+en_registro() { awk -v k="$1" -v u="${2:-}" '$1==k && (u=="" || $2==u) {f=1} END{exit f?0:1}' "$VPS_STATE" 2>/dev/null; }
+completa_registro() {
+  [ "$REG_NUEVO" = "0" ] && [ -f "$VPS_STATE" ] || return 0
+  en_registro fin || return 0
+  falta_ct=0; en_registro contenedor || falta_ct=1
+  faltan=""; for t in $VPS_TIMERS; do en_registro timer "$t" || faltan="$faltan $t"; done
+  [ "$falta_ct" = "0" ] && [ -z "$faltan" ] && return 0
+  if [ "$DRY" = "1" ]; then echo "DRY: completaría $VPS_STATE con el estado previo de:${faltan}$( [ "$falta_ct" = 1 ] && echo ' contenedor')"; return 0; fi
+  REG_TXT=""; REG_INVALIDO=""
+  if ! vps_reachable; then
+    echo "⚠ VPS: inaccesible — no pude registrar el estado previo de lo añadido (registro INVÁLIDO)" >&2
+    reg_invalido "vps-inaccesible"
+  else
+    if [ "$falta_ct" = "1" ]; then
+      vps_hermes_up; case $? in 0) c=corriendo;; 1) c=parado;; *) c="?"; reg_invalido "contenedor";; esac
+      reg_add "contenedor $c"
+    fi
+    for t in $faltan; do
+      a="$(vps_unidad_estado "$t")"; h="$(vps_unidad_habilitada "$t")"
+      { [ "$a" = "?" ] || [ "$h" = "?" ]; } && reg_invalido "timer:$t"
+      reg_add "timer $t $a $h"
+    done
+  fi
+  for m in $REG_INVALIDO; do reg_add "invalido $m"; done
+  [ -n "$REG_INVALIDO" ] && echo "⚠ registro del estado previo INVÁLIDO (falló:$REG_INVALIDO): off no arrancará nada" >&2
+  previo="$(grep -vx 'fin' "$VPS_STATE" 2>/dev/null)"; grc=$?
+  tmp="$VPS_STATE.tmp.$$"
+  if [ "$grc" -le 1 ] && [ -n "$previo" ] && printf '%s\n%sfin\n' "$previo" "$REG_TXT" > "$tmp" 2>/dev/null \
+     && mv -f "$tmp" "$VPS_STATE" 2>/dev/null; then
+    echo "(registro completado con lo añadido:${faltan}$( [ "$falta_ct" = 1 ] && echo ' contenedor'))"
+  else
+    rm -f "$tmp" 2>/dev/null
+    echo "⚠ no pude completar el registro ($VPS_STATE): lo añadido se corta SIN registro y off NO lo arrancará" >&2
+    REG_ESCRITO_FAIL=1
+    # Careo R8 r3, nº1: el registro viejo (quizá solo-Mac) no puede pasar por válido en el off.
+    : > "$VPS_STATE.sin-captura" 2>/dev/null \
+      || echo "✖ tampoco pude dejar la marca $VPS_STATE.sin-captura: NO hagas off sin revisar el VPS a mano" >&2
+  fi
+}
 escribe_registro() {
   [ "$REG_NUEVO" = "1" ] || return 0
   for m in $REG_INVALIDO; do reg_add "invalido $m"; done
@@ -217,7 +318,7 @@ REG_ESCRITO_FAIL=0
 # --- lectura del registro (off) ---
 # REG_OK=1 si hay registro válido y completo. GW_* / CT_RUN / T_HAB / T_ACT = lo que restaurar.
 REG_OK=0; REG_MOTIVO=""; GW_CARGADO=""; GW_HAB=""; CT_RUN=""; T_HAB=""; T_HABRT=""; T_DESHAB=""; T_ACT=""
-REG_AJENAS=""; REG_TIENE_VPS=0
+REG_AJENAS=""; REG_TIENE_VPS=0; T_VISTOS=""; T_FALTAN=
 lee_registro() {
   [ -f "$VPS_STATE" ] || { REG_MOTIVO="sin registro ($VPS_STATE)"; return 0; }
   fin=0; inval=""; g=0
@@ -228,6 +329,7 @@ lee_registro() {
       timer)
         REG_TIENE_VPS=1
         valida_unidad "$a" || { inval="$inval timer-ilegible"; continue; }
+        T_VISTOS="$T_VISTOS $a"
         if ! en_lista_blanca "$a"; then REG_AJENAS="$REG_AJENAS $a"; continue; fi
         case "$b" in activo) T_ACT="$T_ACT $a" ;; inactivo) ;; *) inval="$inval timer:$a" ;; esac
         case "$c" in
@@ -243,24 +345,59 @@ lee_registro() {
     esac
   done < "$VPS_STATE"
   [ "$fin" = "1" ] || inval="$inval incompleto"
+  [ -e "$VPS_STATE.sin-captura" ] && inval="$inval sin-captura(corte-sin-cerrojo;-revisa-a-mano-y-borra-$VPS_STATE.sin-captura)"
   [ "$g" = "1" ] || inval="$inval sin-gateway"
   case "$GW_CARGADO" in cargado|descargado) ;; *) [ "$g" = "1" ] && inval="$inval gateway" ;; esac
   case "$GW_HAB" in habilitado|deshabilitado) ;; *) [ "$g" = "1" ] && inval="$inval gateway" ;; esac
-  if [ "$VPS" = "1" ]; then case "$CT_RUN" in corriendo|parado) ;; *) inval="$inval contenedor";; esac; fi
+  # Un ciclo solo-Mac (sin líneas del VPS) no exige contenedor: el VPS no se tocó.
+  if [ "$VPS" = "1" ] && [ "$REG_TIENE_VPS" = "1" ]; then
+    case "$CT_RUN" in corriendo|parado) ;; *) inval="$inval contenedor";; esac
+    # Unidades de la lista que el registro no recoge: no se sabe su estado previo (no se arrancan).
+    for t in $VPS_TIMERS; do
+      v=0; for x in $T_VISTOS; do [ "$x" = "$t" ] && v=1; done
+      [ "$v" = "1" ] || T_FALTAN="$T_FALTAN $t"
+    done
+  fi
   if [ -n "$inval" ]; then REG_MOTIVO="registro INVÁLIDO ($VPS_STATE:$inval)"; return 0; fi
   REG_OK=1
+}
+
+# Cierre del ciclo: el registro tiene que DESAPARECER de verdad. Si queda, el próximo `on` lo
+# reutilizaría (captura vieja) y un `off` posterior restauraría un estado equivocado (careo r3).
+borra_registro() {
+  rm -f "$VPS_STATE" 2>/dev/null || return 1
+  p="$(dirname "$VPS_STATE")"
+  [ -d "$p" ] && ! [ -x "$p" ] && return 1
+  { [ -e "$VPS_STATE" ] || [ -L "$VPS_STATE" ]; } && return 1
+  return 0
 }
 
 case "${1:-status}" in
   on)
     valida_vps
-    captura_mac
-    pon_flag
+    SIN_CERROJO=0
+    if ! coge_cerrojo; then
+      # El freno manda: se corta IGUALMENTE, pero sin tocar el registro compartido (careo R8 r2,
+      # nº2). La marca .sin-captura invalida el registro hasta que el operador lo revise: off no
+      # restaurará nada automáticamente (lo cortado ahora no tiene estado previo fiable).
+      echo "⚠ otra operación del kill-switch en curso ($LOCK): corto IGUALMENTE, sin cerrojo y sin registro" >&2
+      SIN_CERROJO=1
+      : > "$VPS_STATE.sin-captura" 2>/dev/null \
+        || echo "✖ tampoco pude dejar la marca $VPS_STATE.sin-captura: NO hagas off sin revisar el estado a mano" >&2
+    fi
+    [ "$SIN_CERROJO" = "1" ] || captura_mac
+    # Ámbito en dos pasos (careo R8 r2, nº1): primero solo-Mac; Mac+VPS solo DESPUÉS de registrar el
+    # VPS, para que el guard no corte el contenedor antes de que su estado previo quede anotado.
+    pon_flag 0
     run "$LCTL" bootout "$DOM/$LABEL"
     run "$LCTL" disable "$DOM/$LABEL"
     if [ "$VPS" = "1" ]; then
-      captura_vps
-      escribe_registro
+      if [ "$SIN_CERROJO" = "0" ]; then
+        captura_vps
+        completa_registro
+        escribe_registro
+      fi
+      pon_flag 1
       vps_flag_do on
       vps_do stop
       # disable + stop del timer (no vuelve tras reinicio) y stop del .service ya disparado (nº3).
@@ -269,13 +406,14 @@ case "${1:-status}" in
       vps_systemctl "disable --runtime" $VPS_TIMERS   # también la habilitación hasta-reinicio
       vps_systemctl stop $VPS_TIMERS $svcs
     else
-      escribe_registro
+      [ "$SIN_CERROJO" = "1" ] || escribe_registro
     fi
     log "ON — corte solicitado ($AMBITO)"
     if [ "$DRY" = "1" ]; then echo "kill-switch ON (dry) — ordenado el corte ($AMBITO)"; exit 0; fi
     rc=0
     [ "$FLAG_FAIL" = "1" ] && rc=1
     [ "$REG_ESCRITO_FAIL" = "1" ] && rc=1
+    [ "$SIN_CERROJO" = "1" ] && rc=1
     snapshot_lctl
     if [ "$LCTL_OK" != "0" ]; then echo "⚠ Mac: launchctl list falló — NO puedo confirmar el corte" >&2; rc=1
     elif gateway_cargado; then echo "⚠ Mac: el gateway SIGUE cargado tras el corte" >&2; rc=1; fi
@@ -288,6 +426,8 @@ case "${1:-status}" in
     lee_registro
     if [ "$REG_OK" != "1" ]; then
       echo "⚠ $REG_MOTIVO: el corte se ha intentado, pero off NO podrá restaurar automáticamente" >&2; rc=1
+    elif [ -n "$T_FALTAN" ]; then
+      echo "⚠ timers cortados sin estado previo en el registro:$T_FALTAN (off NO los arrancará)" >&2; rc=1
     fi
     if [ "$VPS" = "1" ]; then
       if ! vps_reachable; then echo "⚠ VPS: inaccesible — NO pude confirmar el corte de $VPS_CONTAINER" >&2; rc=1
@@ -326,6 +466,10 @@ case "${1:-status}" in
     ;;
   off)
     valida_vps
+    if ! coge_cerrojo; then
+      echo "✗ otra operación del kill-switch en curso ($LOCK): no restauro nada; repite cuando termine" >&2
+      exit 1
+    fi
     lee_registro
     if [ "$REG_OK" != "1" ]; then
       echo "⚠ $REG_MOTIVO: quito los flags pero NO arranco nada (ni gateway, ni contenedor, ni timers)." >&2
@@ -358,6 +502,10 @@ case "${1:-status}" in
     rc=0
     [ "$REG_OK" = "1" ] || rc=1          # nada restaurado según un registro fiable: no es una restauración confirmada
     [ -n "$REG_AJENAS" ] && rc=1
+    if [ "$VPS" = "1" ] && [ -n "$T_FALTAN" ]; then
+      echo "⚠ timers de KILL_VPS_TIMERS sin estado previo en el registro (NO los arranco; revísalos a mano):$T_FALTAN" >&2
+      rc=1
+    fi
     [ "$FLAG_FAIL" = "1" ] && rc=1
     if [ "$SOLO_MAC_PENDIENTE" = "1" ]; then
       echo "⚠ off solo del Mac (KILL_VPS=0): el VPS sigue cortado; registro conservado en $VPS_STATE — ejecuta off con el VPS para restaurarlo" >&2
@@ -401,7 +549,10 @@ case "${1:-status}" in
         esac
       fi
     fi
-    [ "$rc" = "0" ] && rm -f "$VPS_STATE"   # ciclo cerrado: el próximo `on` registra de nuevo
+    if [ "$rc" = "0" ] && ! borra_registro; then   # ciclo cerrado: el próximo `on` registra de nuevo
+      echo "⚠ no pude borrar el registro del estado previo ($VPS_STATE): bórralo a mano; si queda, el próximo on reutilizaría esta captura vieja" >&2
+      rc=1
+    fi
     if [ "$rc" = "0" ]; then echo "kill-switch OFF — Hermes restaurado y VERIFICADO ($AMBITO)"
     else echo "✗ kill-switch OFF PARCIAL — la restauración NO quedó confirmada; revisa los avisos ($AMBITO)"; fi
     log "OFF — resultado rc=$rc"
@@ -410,7 +561,7 @@ case "${1:-status}" in
   status)
     # rc: 0 = estado confirmado; 1 = indeterminado (algo no se pudo consultar). Nunca "ok" a ciegas.
     rc=0
-    if [ -f "$FLAG" ]; then echo "flag: ON ($FLAG)"; else echo "flag: off"; fi
+    if [ -f "$FLAG" ]; then echo "flag: ON ($FLAG, $(cat "$FLAG" 2>/dev/null | head -n 1 | tr -cd 'a-z=+'))"; else echo "flag: off"; fi
     snapshot_lctl
     if [ "$LCTL_OK" != "0" ]; then echo "gateway Mac: (launchctl list falló, no confirmado)"; rc=1
     elif gateway_cargado; then echo "gateway Mac: cargado"; else echo "gateway Mac: NO cargado"; fi

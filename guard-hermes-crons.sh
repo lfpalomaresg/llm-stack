@@ -43,6 +43,13 @@ if [ -f "$KILL_FLAG" ]; then
   else
     echo "$ts 🔒 KILL activo y gateway abajo (correcto)" >> "$LOG"
   fi
+  # Ámbito del kill (R8, 14/12): `KILL_VPS=0 kill-switch.sh on` deja «ambito=mac». Ese ciclo NO
+  # registró el estado del VPS, así que parar aquí su Hermes lo dejaría parado sin forma de
+  # restaurarlo. Solo «ambito=mac» exacto salta el VPS; vacío, antiguo o ilegible = Mac+VPS.
+  if [ "$(cat "$KILL_FLAG" 2>/dev/null)" = "ambito=mac" ]; then
+    echo "$ts 🔒 KILL solo del Mac (KILL_VPS=0): el VPS no se toca" >> "$LOG"
+    exit $rc
+  fi
   # Lado VPS (T2 completo): si el Hermes del contenedor reaparecio con el kill puesto, re-cortar y VERIFICAR.
   # docker sin sudo (deploy esta en el grupo docker). ServerAlive* evita que un SSH colgado bloquee el cron.
   SOPT="-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=2"

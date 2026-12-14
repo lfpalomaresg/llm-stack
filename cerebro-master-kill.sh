@@ -210,8 +210,16 @@ case "${1:-status}" in
       [ -n "$nohab" ] && { echo "⚠ siguen deshabilitados tras restaurar:$nohab" >&2; rc=1; }
       [ -n "$sihab" ] && { echo "⚠ quedaron habilitados y estaban deshabilitados:$sihab" >&2; rc=1; }
     fi
-    if [ "$rc" = "0" ]; then rm -f "$STATE"   # ciclo cerrado: el próximo `on` registra de nuevo
-    elif [ "$ks_rc" = "0" ] && [ "$HERMES_YA" = "0" ] && [ -f "$STATE" ]; then
+    # Ciclo cerrado: el registro tiene que desaparecer DE VERDAD (careo r3, alto). Si queda, el
+    # próximo `on` lo conservaría (captura vieja) y un `off` posterior restauraría un estado equivocado.
+    if [ "$rc" = "0" ]; then
+      p="$(dirname "$STATE")"
+      if ! rm -f "$STATE" 2>/dev/null || { [ -d "$p" ] && ! [ -x "$p" ]; } || [ -e "$STATE" ] || [ -L "$STATE" ]; then
+        echo "⚠ no pude borrar el registro de jobs ($STATE): bórralo a mano; si queda, el próximo on reutilizaría esta captura vieja" >&2
+        rc=1
+      fi
+    fi
+    if [ "$rc" != "0" ] && [ "$ks_rc" = "0" ] && [ "$HERMES_YA" = "0" ] && [ -f "$STATE" ]; then
       echo "@hermes-restaurado" >> "$STATE"   # el reintento no vuelve a llamar al kill-switch (nº11)
     fi
     if [ "$rc" = "0" ]; then echo "master-kill OFF — centro restaurado y VERIFICADO"

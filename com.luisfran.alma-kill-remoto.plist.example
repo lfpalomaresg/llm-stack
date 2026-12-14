@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- EJEMPLO, NO CARGADO (Alma R8, 14/12). Disparo del kill-switch desde el móvil por ntfy.
+     Una pasada cada 60 s (sin KeepAlive): kill-remoto.py consulta el topic privado y, ante
+     «ALMA KILL ON», ejecuta kill-switch.sh on. Solo enciende; apagar sigue siendo en el Mac.
+     Instalación y prueba: ver la cabecera de kill-remoto.py y el informe de R8. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.luisfran.alma-kill-remoto</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/python3</string>
+        <string>/Users/pifanmac/llm-stack/kill-remoto.py</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+    <key>StartInterval</key>
+    <integer>60</integer>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>ProcessType</key>
+    <string>Background</string>
+    <key>StandardOutPath</key>
+    <string>/Users/pifanmac/.hermes/kill-remoto.launchd.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/pifanmac/.hermes/kill-remoto.launchd.log</string>
+</dict>
+</plist>

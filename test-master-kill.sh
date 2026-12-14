@@ -228,4 +228,22 @@ chmod 700 "$TMP/stdir"
 grep -q "on" "$FAKE_KS_LOG" && fail "on sin poder retirar la marca no debe cortar Hermes ($(cat "$FAKE_KS_LOG"))"
 grep -q "bootout" "$FAKE_LCTL_LOG" && fail "on sin poder retirar la marca no debe cortar jobs ($(cat "$FAKE_LCTL_LOG"))"
 
-echo "OK — 28/28 master-kill"
+# --- R8 (14/12): careo r3, alto ---
+# 24) off con todo restaurado pero SIN poder borrar el registro: no anuncia éxito (el próximo on
+#     reutilizaría la captura vieja), lo dice, y el reintento no vuelve a llamar al kill-switch.
+mkdir -p "$TMP/stdir2"; printf 'test.job.one cargado habilitado\n@fin\n' > "$TMP/stdir2/estado"
+chmod 500 "$TMP/stdir2"; : > "$FAKE_KS_LOG"
+out=$(MK_STATE="$TMP/stdir2/estado" FAKE_LCTL_LIST="$TMP/list_one" sh "$MK" off 2>&1); rc=$?
+chmod 700 "$TMP/stdir2"
+[ -f "$TMP/stdir2/estado" ] || fail "precondición: el registro debía seguir ahí"
+[ "$rc" -ne 0 ] || fail "off sin poder borrar el registro no puede salir 0 ($out)"
+echo "$out" | grep -q "VERIFICADO" && fail "off sin borrar el registro no puede decir VERIFICADO ($out)"
+echo "$out" | grep -q "registro" || fail "off deberia decir que no pudo borrar el registro ($out)"
+grep -q "^@hermes-restaurado" "$TMP/stdir2/estado" || fail "con Hermes ya restaurado, el registro deberia marcarlo para el reintento ($(cat "$TMP/stdir2/estado"))"
+: > "$FAKE_KS_LOG"
+out=$(MK_STATE="$TMP/stdir2/estado" FAKE_LCTL_LIST="$TMP/list_one" sh "$MK" off 2>&1); rc=$?
+[ "$rc" -eq 0 ] || fail "reintento de off con el registro ya borrable deberia salir 0 (rc=$rc, $out)"
+grep -q "off" "$FAKE_KS_LOG" && fail "el reintento no debe volver a llamar al kill-switch ya restaurado"
+[ -f "$TMP/stdir2/estado" ] && fail "el reintento verificado deberia borrar el registro"
+
+echo "OK — 29/29 master-kill"

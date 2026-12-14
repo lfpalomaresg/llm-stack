@@ -138,4 +138,24 @@ FAKE_CRON_LIST='' sh "$G"; rc=$?
 [ "$rc" -ne 0 ] || fail "cron list vacío deberia salir !=0"
 [ -s "$FAKE_OSA_LOG" ] || fail "cron list vacío deberia avisar"
 
-echo "OK — 10/10 guard-hermes-crons"
+# --- R8 (14/12): ámbito del kill ---
+# 9) (careo r3, alto) KILL solo del Mac (KILL_VPS=0 on → flag «ambito=mac»): el guard NO toca el VPS
+#    aunque Hermes del VPS esté arriba (no hay registro con el que restaurarlo después).
+printf 'ambito=mac\n' > "$HOME/.hermes/KILL_SWITCH"; limpia
+FAKE_HERMES_UP=1 sh "$G"; rc=$?
+[ "$rc" -eq 0 ] || fail "kill solo-Mac con el gateway abajo deberia salir 0 (rc=$rc, $(cat "$LOG"))"
+grep -q "docker stop" "$FAKE_SSH_LOG" && fail "kill solo-Mac NO debe parar Hermes del VPS ($(cat "$FAKE_SSH_LOG"))"
+grep -qi "solo del Mac" "$LOG" || fail "kill solo-Mac deberia dejarlo dicho en el log ($(cat "$LOG"))"
+# 9b) ámbito Mac+VPS: sí re-corta el VPS
+printf 'ambito=mac+vps\n' > "$HOME/.hermes/KILL_SWITCH"; limpia
+FAKE_HERMES_UP=1 sh "$G" >/dev/null 2>&1
+grep -q "docker stop hermes" "$FAKE_SSH_LOG" || fail "kill Mac+VPS deberia re-cortar Hermes del VPS ($(cat "$FAKE_SSH_LOG"))"
+# 9c) flag antiguo (vacío) o ilegible: cuenta como Mac+VPS (fail-closed)
+for contenido in "" "basura"; do
+  printf '%s' "$contenido" > "$HOME/.hermes/KILL_SWITCH"; limpia
+  FAKE_HERMES_UP=1 sh "$G" >/dev/null 2>&1
+  grep -q "docker stop hermes" "$FAKE_SSH_LOG" || fail "flag [$contenido] deberia contar como Mac+VPS ($(cat "$FAKE_SSH_LOG"))"
+done
+rm -f "$HOME/.hermes/KILL_SWITCH"
+
+echo "OK — 13/13 guard-hermes-crons"
