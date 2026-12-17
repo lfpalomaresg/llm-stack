@@ -165,7 +165,7 @@ echo "$out" | grep -q "sin registro" || fail "off sin registro deberia avisar ($
 # 16c) (17/12) Mía proactiva manda pushes: el kill-switch de serie también la corta
 grep -q '^VPS_TIMERS=.*alma-proactiva\.timer' "$KS" || fail "alma-proactiva.timer deberia estar en los timers de serie"; ok
 # 16d) (17/12) Hermes ritmo: las labores avisan por Telegram; el kill-switch de serie también las corta
-for t in alma-labor-vigilancia.timer alma-labor-cierre.timer alma-labor-semanal.timer; do
+for t in alma-labor-vigilancia.timer alma-labor-cierre.timer alma-labor-semanal.timer aios-pull.timer; do
   grep -q "^VPS_TIMERS=.*$t" "$KS" || fail "$t deberia estar en los timers de serie"
 done; ok
 # 17) timers configurables; vacio = no se tocan; nombre con metacaracteres => exit 2

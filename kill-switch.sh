@@ -3,11 +3,11 @@
 # A diferencia de guard-hermes-crons.sh (que solo AVISA), este CORTA y lo VERIFICA:
 #   - Mac: baja el gateway por launchctl.
 #   - VPS: para el contenedor `hermes` por SSH (el Hermes always-on vive ahí, no solo en el Mac),
-#     para Y deshabilita los timers autónomos (alma-relevo, mia-soho-sync, puente, alma-proactiva, labores de Hermes) con
+#     para Y deshabilita los timers autónomos (alma-relevo, mia-soho-sync, puente, alma-proactiva, labores de Hermes, aios-pull: con el freno no llega código nuevo de main) con
 #     `sudo -n systemctl` (así no vuelven tras un reinicio), para el .service que el timer ya
 #     hubiera disparado, y deja un flag en el VPS (/var/lib/alma/KILL) que los propios servicios
 #     consultan (soho-sync.sh y eco.sh salen sin hacer nada si existe) (13/12).
-#     mia-voz.service NO se toca: es a demanda del operador, no autónomo (decisión pendiente).
+#     mia-voz.service NO se toca: es a demanda del operador, no autónomo (decisión pendiente); su parte de agendar sí ve el flag (drop-in MIA_KILL_SWITCH, 18/12).
 #     mia-soho-poda.timer NO se toca A PROPÓSITO (R8, 14/12): solo borra en local las copias de Soho
 #     de más de 72 h (`soho-sync.sh --solo-poda`, nunca llama a rclone); la retención no se pausa.
 # Disparo remoto (R8): kill-remoto.py (launchd, ntfy) ejecuta `kill-switch.sh on` ante «ALMA KILL ON»
@@ -55,7 +55,7 @@ SSH_CMD="${KILL_SSH_CMD:-ssh}"
 LCTL="${KILL_LAUNCHCTL:-launchctl}"
 SSH_HOST="${KILL_SSH_HOST:-oracle-staging}"
 VPS_CONTAINER="${KILL_VPS_CONTAINER:-hermes}"
-VPS_TIMERS="${KILL_VPS_TIMERS-alma-relevo.timer mia-soho-sync.timer puente.timer alma-proactiva.timer alma-labor-vigilancia.timer alma-labor-cierre.timer alma-labor-semanal.timer}"
+VPS_TIMERS="${KILL_VPS_TIMERS-alma-relevo.timer mia-soho-sync.timer puente.timer alma-proactiva.timer alma-labor-vigilancia.timer alma-labor-cierre.timer alma-labor-semanal.timer aios-pull.timer}"
 VPS_FLAG="${KILL_VPS_FLAG:-/var/lib/alma/KILL}"
 VPS_STATE="${KILL_VPS_STATE:-$HOME/.hermes/kill-switch.vps-timers}"
 LOCK="${KILL_LOCK:-$HOME/.hermes/kill-switch.lock}"
