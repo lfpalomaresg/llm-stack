@@ -164,6 +164,10 @@ echo "$out" | grep -qE "systemctl (start|enable)|docker start" && fail "off sin 
 echo "$out" | grep -q "sin registro" || fail "off sin registro deberia avisar ($out)"; ok
 # 16c) (17/12) Mía proactiva manda pushes: el kill-switch de serie también la corta
 grep -q '^VPS_TIMERS=.*alma-proactiva\.timer' "$KS" || fail "alma-proactiva.timer deberia estar en los timers de serie"; ok
+# 16d) (17/12) Hermes ritmo: las labores avisan por Telegram; el kill-switch de serie también las corta
+for t in alma-labor-vigilancia.timer alma-labor-cierre.timer; do
+  grep -q "^VPS_TIMERS=.*$t" "$KS" || fail "$t deberia estar en los timers de serie"
+done; ok
 # 17) timers configurables; vacio = no se tocan; nombre con metacaracteres => exit 2
 out=$(KILL_DRY_RUN=1 KILL_VPS=1 KILL_VPS_TIMERS="otro.timer" sh "$KS" on)
 echo "$out" | grep -q "otro.timer" || fail "KILL_VPS_TIMERS deberia mandar ($out)"
