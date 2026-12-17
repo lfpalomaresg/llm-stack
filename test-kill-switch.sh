@@ -162,6 +162,8 @@ rm -f "$KILL_VPS_STATE"
 out=$(KILL_DRY_RUN=1 KILL_VPS=1 sh "$KS" off 2>&1)
 echo "$out" | grep -qE "systemctl (start|enable)|docker start" && fail "off sin registro NO debe arrancar nada ($out)"
 echo "$out" | grep -q "sin registro" || fail "off sin registro deberia avisar ($out)"; ok
+# 16c) (17/12) Mía proactiva manda pushes: el kill-switch de serie también la corta
+grep -q '^VPS_TIMERS=.*alma-proactiva\.timer' "$KS" || fail "alma-proactiva.timer deberia estar en los timers de serie"; ok
 # 17) timers configurables; vacio = no se tocan; nombre con metacaracteres => exit 2
 out=$(KILL_DRY_RUN=1 KILL_VPS=1 KILL_VPS_TIMERS="otro.timer" sh "$KS" on)
 echo "$out" | grep -q "otro.timer" || fail "KILL_VPS_TIMERS deberia mandar ($out)"
