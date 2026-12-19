@@ -141,7 +141,7 @@ KILL_VPS=1 KILL_VPS_CONTAINER='h; echo pwn' sh "$KS" on >/dev/null 2>&1; [ "$?" 
 # 10) on/off en dry salen 0
 KILL_DRY_RUN=1 sh "$KS" on  >/dev/null 2>&1; [ "$?" -eq 0 ] || fail "on dry deberia salir 0"
 KILL_DRY_RUN=1 sh "$KS" off >/dev/null 2>&1; [ "$?" -eq 0 ] || fail "off dry deberia salir 0"; ok
-# 15) on DRY con VPS: deshabilita y para los timers Y sus .service, deja el flag del VPS; NO mia-voz
+# 15) on DRY con VPS: deshabilita y para los timers Y sus .service, deja el flag del VPS; también mia-voz (decisión 19/12)
 out=$(KILL_DRY_RUN=1 KILL_VPS=1 sh "$KS" on)
 for t in alma-relevo.timer mia-soho-sync.timer puente.timer; do
   echo "$out" | grep -qE "DRY: .*sudo -n systemctl stop .*$t" || fail "on dry deberia parar $t ($out)"
@@ -149,7 +149,7 @@ for t in alma-relevo.timer mia-soho-sync.timer puente.timer; do
   echo "$out" | grep -qE "DRY: .*sudo -n systemctl stop .*${t%.timer}.service" || fail "on dry deberia parar ${t%.timer}.service ($out)"
 done
 echo "$out" | grep -qE "DRY: .*/var/lib/alma/KILL" || fail "on dry deberia dejar el flag del VPS ($out)"
-echo "$out" | grep -q "mia-voz" && fail "on NO debe tocar mia-voz (a demanda del operador) ($out)"; ok
+echo "$out" | grep -q "systemctl stop .*mia-voz\.service" || fail "on deberia parar mia-voz.service (decisión del operador 19/12) ($out)"; ok
 # 16) off DRY con VPS: habilita SOLO lo que estaba habilitado, arranca SOLO lo activo, quita el flag
 reg_completo
 out=$(KILL_DRY_RUN=1 KILL_VPS=1 sh "$KS" off)
@@ -168,6 +168,32 @@ grep -q '^VPS_TIMERS=.*alma-proactiva\.timer' "$KS" || fail "alma-proactiva.time
 for t in alma-labor-vigilancia.timer alma-labor-cierre.timer alma-labor-semanal.timer aios-pull.timer; do
   grep -q "^VPS_TIMERS=.*$t" "$KS" || fail "$t deberia estar en los timers de serie"
 done; ok
+# 16e) (19/12) Mía del VPS habla con terceros: el freno de serie también para mia-voz.service
+grep -q '^VPS_TIMERS=.*mia-voz\.service' "$KS" || fail "mia-voz.service deberia estar en las unidades de serie"
+reset_estado; : > "$V/active/mia-voz.service"; : > "$V/enabled/mia-voz.service"
+out=$(KILL_VPS=1 sh "$KS" on 2>&1); rc=$?
+[ "$rc" -eq 0 ] || fail "on con mia-voz deberia salir 0 (rc=$rc, $out)"
+echo "$out" | grep -q "VERIFICADO" || fail "on con mia-voz deberia confirmar VERIFICADO ($out)"
+out=$(KILL_VPS=1 sh "$KS" status 2>&1)
+echo "$out" | grep -q "mia-voz.service" || fail "status deberia mostrar mia-voz.service ($out)"
+[ -e "$V/active/mia-voz.service" ] && fail "on deberia PARAR mia-voz.service ($out)"
+[ -e "$V/enabled/mia-voz.service" ] && fail "on deberia DESHABILITAR mia-voz.service ($out)"
+grep -qx "timer mia-voz.service activo habilitado" "$KILL_VPS_STATE" || fail "registro: mia-voz ($(cat "$KILL_VPS_STATE"))"
+out=$(KILL_VPS=1 sh "$KS" off 2>&1); rc=$?
+[ "$rc" -eq 0 ] || fail "off con mia-voz deberia salir 0 (rc=$rc, $out)"
+[ -e "$V/active/mia-voz.service" ] && [ -e "$V/enabled/mia-voz.service" ] || fail "off deberia volver a arrancar y habilitar mia-voz.service ($out)"; ok
+# 16f) (19/12) registro de un on ANTERIOR al cambio (sin línea de mia-voz): off NO la arranca y lo dice
+reset_estado; reg_completo; : > "$V/flag"; : > "$KILL_FLAG"
+out=$(KILL_VPS=1 sh "$KS" off 2>&1); rc=$?
+[ -e "$V/active/mia-voz.service" ] && fail "off con registro viejo NO debe arrancar mia-voz.service ($out)"
+echo "$out" | grep -q "sin estado previo.*mia-voz.service" || fail "off con registro viejo deberia nombrar mia-voz.service ($out)"
+echo "$out" | grep -q "unidades de KILL_VPS_TIMERS" || fail "el aviso deberia hablar de unidades, no de timers ($out)"
+[ "$rc" -ne 0 ] || fail "off con unidades sin estado previo no puede salir 0 ($out)"; ok
+# 16g) (19/12) un .service de la lista que sigue habilitado tras on => PARCIAL llamándolo unidad
+reset_estado; : > "$V/active/mia-voz.service"; : > "$V/enabled/mia-voz.service"; printf 'systemctl disable\n' > "$V/failon"
+out=$(KILL_VPS=1 sh "$KS" on 2>&1); rc=$?; rm -f "$V/failon"
+[ "$rc" -ne 0 ] || fail "on con disable fallando no puede salir 0 ($out)"
+echo "$out" | grep -q "la unidad mia-voz.service SIGUE habilitada" || fail "on deberia nombrar la unidad mia-voz.service ($out)"; ok
 # 17) timers configurables; vacio = no se tocan; nombre con metacaracteres => exit 2
 out=$(KILL_DRY_RUN=1 KILL_VPS=1 KILL_VPS_TIMERS="otro.timer" sh "$KS" on)
 echo "$out" | grep -q "otro.timer" || fail "KILL_VPS_TIMERS deberia mandar ($out)"
@@ -278,7 +304,7 @@ echo "$out" | grep -q "mia-soho-sync.service" || fail "on deberia nombrar el .se
 reset_estado; printf 'systemctl disable\n' > "$V/failon"
 out=$(KILL_VPS=1 sh "$KS" on 2>&1); rc=$?; rm -f "$V/failon"
 [ "$rc" -eq 1 ] || fail "on con un timer aún habilitado deberia salir 1 (rc=$rc, $out)"
-echo "$out" | grep -q "habilitado" || fail "on deberia decir que el timer sigue habilitado ($out)"; ok
+echo "$out" | grep -q "SIGUE habilitad" || fail "on deberia decir que el timer sigue habilitado ($out)"; ok
 
 # 22) (nº5) off solo arranca unidades de KILL_VPS_TIMERS: una unidad ajena del registro se ignora
 reset_estado; KILL_VPS=1 sh "$KS" on >/dev/null 2>&1

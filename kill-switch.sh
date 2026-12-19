@@ -7,7 +7,8 @@
 #     `sudo -n systemctl` (así no vuelven tras un reinicio), para el .service que el timer ya
 #     hubiera disparado, y deja un flag en el VPS (/var/lib/alma/KILL) que los propios servicios
 #     consultan (soho-sync.sh y eco.sh salen sin hacer nada si existe) (13/12).
-#     mia-voz.service NO se toca: es a demanda del operador, no autónomo (decisión pendiente); su parte de agendar sí ve el flag (drop-in MIA_KILL_SWITCH, 18/12).
+#     mia-voz.service SÍ se para y deshabilita (decisión del operador 19/12: el freno corta también lo que habla
+#     con terceros); `off` la vuelve a arrancar si estaba activa. Su parte de agendar además ve el flag (drop-in 18/12).
 #     mia-soho-poda.timer NO se toca A PROPÓSITO (R8, 14/12): solo borra en local las copias de Soho
 #     de más de 72 h (`soho-sync.sh --solo-poda`, nunca llama a rclone); la retención no se pausa.
 # Disparo remoto (R8): kill-remoto.py (launchd, ntfy) ejecuta `kill-switch.sh on` ante «ALMA KILL ON»
@@ -55,7 +56,7 @@ SSH_CMD="${KILL_SSH_CMD:-ssh}"
 LCTL="${KILL_LAUNCHCTL:-launchctl}"
 SSH_HOST="${KILL_SSH_HOST:-oracle-staging}"
 VPS_CONTAINER="${KILL_VPS_CONTAINER:-hermes}"
-VPS_TIMERS="${KILL_VPS_TIMERS-alma-relevo.timer mia-soho-sync.timer puente.timer alma-proactiva.timer alma-labor-vigilancia.timer alma-labor-cierre.timer alma-labor-semanal.timer aios-pull.timer}"
+VPS_TIMERS="${KILL_VPS_TIMERS-alma-relevo.timer mia-soho-sync.timer puente.timer alma-proactiva.timer alma-labor-vigilancia.timer alma-labor-cierre.timer alma-labor-semanal.timer aios-pull.timer mia-voz.service}"
 VPS_FLAG="${KILL_VPS_FLAG:-/var/lib/alma/KILL}"
 VPS_STATE="${KILL_VPS_STATE:-$HOME/.hermes/kill-switch.vps-timers}"
 LOCK="${KILL_LOCK:-$HOME/.hermes/kill-switch.lock}"
@@ -427,7 +428,7 @@ case "${1:-status}" in
     if [ "$REG_OK" != "1" ]; then
       echo "⚠ $REG_MOTIVO: el corte se ha intentado, pero off NO podrá restaurar automáticamente" >&2; rc=1
     elif [ -n "$T_FALTAN" ]; then
-      echo "⚠ timers cortados sin estado previo en el registro:$T_FALTAN (off NO los arrancará)" >&2; rc=1
+      echo "⚠ unidades cortadas sin estado previo en el registro:$T_FALTAN (off NO los arrancará)" >&2; rc=1
     fi
     if [ "$VPS" = "1" ]; then
       if ! vps_reachable; then echo "⚠ VPS: inaccesible — NO pude confirmar el corte de $VPS_CONTAINER" >&2; rc=1
@@ -447,7 +448,7 @@ case "${1:-status}" in
             esac
           done
           case "$(vps_unidad_habilitada "$t")" in
-            habilitado|habilitado-runtime) echo "⚠ VPS: el timer $t SIGUE habilitado (volvería tras un reinicio)" >&2; rc=1 ;;
+            habilitado|habilitado-runtime) echo "⚠ VPS: la unidad $t SIGUE habilitada (volvería tras un reinicio)" >&2; rc=1 ;;
             deshabilitado) ;;
             *) echo "⚠ VPS: no pude consultar si $t está habilitado (no verificado)" >&2; rc=1 ;;
           esac
@@ -503,7 +504,7 @@ case "${1:-status}" in
     [ "$REG_OK" = "1" ] || rc=1          # nada restaurado según un registro fiable: no es una restauración confirmada
     [ -n "$REG_AJENAS" ] && rc=1
     if [ "$VPS" = "1" ] && [ -n "$T_FALTAN" ]; then
-      echo "⚠ timers de KILL_VPS_TIMERS sin estado previo en el registro (NO los arranco; revísalos a mano):$T_FALTAN" >&2
+      echo "⚠ unidades de KILL_VPS_TIMERS sin estado previo en el registro (NO los arranco; revísalos a mano):$T_FALTAN" >&2
       rc=1
     fi
     [ "$FLAG_FAIL" = "1" ] && rc=1
@@ -532,7 +533,7 @@ case "${1:-status}" in
         for t in $T_ACT; do
           case "$(vps_unidad_estado "$t")" in
             activo) ;;
-            inactivo) echo "⚠ VPS: el timer $t NO está activo tras restaurar" >&2; rc=1 ;;
+            inactivo) echo "⚠ VPS: la unidad $t NO está activa tras restaurar" >&2; rc=1 ;;
             *) echo "⚠ VPS: no pude consultar $t (no verificado)" >&2; rc=1 ;;
           esac
         done
@@ -540,7 +541,7 @@ case "${1:-status}" in
                      for t in $T_DESHAB; do echo "$t=deshabilitado"; done); do
           t="${par%%=*}"; quiero="${par#*=}"; e="$(vps_unidad_habilitada "$t")"
           if [ "$e" = "?" ]; then echo "⚠ VPS: no pude consultar si $t está habilitado (no verificado)" >&2; rc=1
-          elif [ "$e" != "$quiero" ]; then echo "⚠ VPS: el timer $t quedó $e y estaba $quiero" >&2; rc=1; fi
+          elif [ "$e" != "$quiero" ]; then echo "⚠ VPS: la unidad $t quedó $e y estaba $quiero" >&2; rc=1; fi
         done
         vps_flag_puesto; case $? in
           0) echo "⚠ VPS: el flag $VPS_FLAG SIGUE puesto" >&2; rc=1 ;;
