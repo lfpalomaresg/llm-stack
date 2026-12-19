@@ -35,3 +35,4 @@ com.luisfran.alma-aprendizaje           # R9: aplica solo lo de nivel bajo a SAB
 #   re-estampa un snapshot y la marca de vivo; NO actúa/publica/envía (el ACTOR es el publicador del
 #   VPS, con su propio gate). Colapsarlo sería contraproducente: congelar el latido daría una señal
 #   FALSA de silencio. Benigno, como health-mac. Aquí solo como registro.
+com.luisfran.mia-despertar             # despertar por voz de Mía: abre el micro del Mac (19/12)

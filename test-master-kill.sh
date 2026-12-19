@@ -246,4 +246,8 @@ out=$(MK_STATE="$TMP/stdir2/estado" FAKE_LCTL_LIST="$TMP/list_one" sh "$MK" off 
 grep -q "off" "$FAKE_KS_LOG" && fail "el reintento no debe volver a llamar al kill-switch ya restaurado"
 [ -f "$TMP/stdir2/estado" ] && fail "el reintento verificado deberia borrar el registro"
 
-echo "OK — 29/29 master-kill"
+# 30) (19/12) el despertar por voz de Mía abre el micro: el pánico general también lo baja
+grep -q '^com\.luisfran\.mia-despertar\b' "$(dirname "$0")/cerebro-centro.manifest" \
+  || fail "com.luisfran.mia-despertar deberia estar en cerebro-centro.manifest"
+
+echo "OK — 30/30 master-kill"
