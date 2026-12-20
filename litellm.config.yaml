@@ -10,7 +10,10 @@ model_list:
       # código local sensible/acotado, lo cubre Nex — agentic-tuned, no-think). Red de
       # seguridad: cualquier consumidor que pida local-coder recibe Nex, no un 404.
       # Código NO sensible grande → cloud (dpsk / cloud-coder-value). Backup .bak.20260910-coder-a-nex
-      model: openai/nex-n2-mini-local
+      # 2026-12-18 (OK operador, opción b): Nex → gpt-oss-20b. Bench objetivo 17/12: gpt-oss 93/100
+      # vs Nex 40 (código 100 vs 38), agente tool-use 3/3 y JSON igual o mejor, 11 GB vs 20 GB.
+      # Informe: ~/lab-herramientas/bench-ornith-muse-20261217/INFORME.md. Backup .bak.20261218-nex-a-gptoss
+      model: openai/openai/gpt-oss-20b
       api_base: http://localhost:1234/v1
       api_key: lm-studio
 
@@ -20,7 +23,10 @@ model_list:
       # (35B-A3B de nex-agi, MISMA arquitectura qwen3_5_moe y footprint ~20GB, pero afinado
       # para AGENTES). Bench VS ganado por Nex: salida directa sin thinking-dump, JSON estricto,
       # tool-use. El 35B se conserva en disco (alias local-35b) por si se revierte.
-      model: openai/nex-n2-mini-local
+      # 2026-12-18 (OK operador, opción b): Nex → gpt-oss-20b. Bench objetivo 17/12: gpt-oss 93/100
+      # vs Nex 40 (código 100 vs 38), agente tool-use 3/3 y JSON igual o mejor, 11 GB vs 20 GB.
+      # Informe: ~/lab-herramientas/bench-ornith-muse-20261217/INFORME.md. Backup .bak.20261218-nex-a-gptoss
+      model: openai/openai/gpt-oss-20b
       api_base: http://localhost:1234/v1
       api_key: lm-studio
 

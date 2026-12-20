@@ -75,7 +75,7 @@ LOCKDIR="${LLM_STACK_LOCKDIR:-/tmp/llm-stack.lock}"   # override solo para tests
 # ORQUESTADOR local (único grande). 2026-09-08: Nex-N2-mini (35B-A3B nex-agi, afinado
 # agentic) sustituyó al Qwen3.6-35B. 2026-09-10: 35B y Coder-30B RETIRADOS y borrados del
 # disco (OK operador); local-coder es un alias a Nex. 2026-09-25: eliminada la variable CODER.
-GENERAL="nex-n2-mini-local"
+GENERAL="openai/gpt-oss-20b"   # 2026-12-18 (OK operador): gpt-oss-20b sustituye a Nex (bench 93 vs 40)
 WORKER="mimo-v2.6-distill-qwen-9b-optiq"   # 2026-10-19 (OK operador): MiMo-V2.6-Distill-Qwen-9B sustituye al R1-8B (bench 6/6 vs 3/6)
 # EXPLORADOR residente (@explorador · local-fast · bot de Telegram). 2026-09-15 (opción b, OK
 # operador): Qwen3.5-9B MLX 4-bit con chat_template NO-THINK por defecto (QWEN35-9B-NOTHINK.md).

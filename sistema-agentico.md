@@ -14,7 +14,7 @@
 |---|---|---|---|
 | `local-fast` | Qwen3.5-9B MLX (explorador) | 6 GB | Supply (lector local), bot, perfil voz |
 | `local-worker` | MiMo-V2.6-Distill-Qwen-9B | 7 GB | el más usado en octubre |
-| `local-general` · `local-coder` | Nex-N2-mini 35B-A3B | 20 GB | orquestación/código |
+| `local-general` · `local-coder` | gpt-oss-20b (desde 18/12/2026; antes Nex-N2-mini) | 12 GB | orquestación/código |
 | `local-auditor` | Gemma-4-E4B | 6,5 GB | careo local (rutina) y material sensible |
 | `local-reasoner` | gpt-oss-20b | 12 GB | careo local, revisor principal (rutina y duro) |
 | `local-reviewer-ms` | Phi-4-reasoning-plus | 8 GB | careo local `--duro` y suplente |
@@ -1078,3 +1078,21 @@ motivo para cambiar el primario. **Aplicado:** alias `cloud-qwen4-reserva` en Li
 ningún frontend, con `data_collection: deny`; copia `litellm.config.yaml.bak.20261211-qwen4`; LiteLLM recargado
 con `launchctl kickstart` (explorador residente intacto) y verificado: responden el alias nuevo y `cloud-agentic`.
 Registros: `informes/bench-qwen4-vs-glm53-dpsk-20261210/` y `bench-minimax/agente/ab-qwen4-20261211/`.
+
+
+## 2026-12-18 — Bench objetivo y relevo de Nex por gpt-oss-20b (OK operador, opción b)
+Bench de 16 tareas con corrección automática (código con tests, auditoría con bugs sembrados,
+extracción de documentos, cuentas de hotel) + 3 de imagen. Informe y scripts:
+`~/lab-herramientas/bench-ornith-muse-20261217/` (INFORME.md, agente.py).
+- Notas (0-100): Muse 98 · Ornith 93 · gpt-oss-20b 93 · Josiefied 84 · Gemma 76 · Phi-4 44 ·
+  MiMo 42 · Nex 40 · Qwen3.5-9B 37 (los tres últimos en modo sin pensar, su configuración real).
+- Ornith dejó 9 % de RAM libre (umbral de cuelgue ≈13 %) → **borrado**. Nex (código 38) → **borrado**.
+- Prueba de agente (tool-use en dos pasos + JSON con schema + JSON libre): gpt-oss 3/3, 3/3, 2/3, 3/3;
+  Nex 3/3, 3/3, 0/3, 3/3. Por LiteLLM `local-general`/`local-coder` → gpt-oss: verde.
+- Cambiado: `litellm.config.yaml` (+offline regenerado), `stack.sh` GENERAL, `enrutar.sh`
+  CODER_ID/GENERAL_ID, `careo-local.py` (GRANDES y suplente qwen → `local-documentos`/Muse,
+  porque `local-general` ya es familia openai). Backups `*.bak.20261218-nex-a-gptoss`.
+- **Phi-4 se mantiene de momento**: es el revisor `microsoft` del careo `--duro`; quitarlo deja el
+  careo duro sin linaje independiente. Pendiente de decisión del operador.
+- Restos cosméticos: textos que aún dicen "Nex" (mensajes de `stack.sh`, `@nexn2` en opencode,
+  `round-automejora.sh`); el enrutador añade `/no_think` (inofensivo con gpt-oss).
