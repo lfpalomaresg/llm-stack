@@ -9,6 +9,9 @@
 #     consultan (soho-sync.sh y eco.sh salen sin hacer nada si existe) (13/12).
 #     mia-voz.service SÍ se para y deshabilita (decisión del operador 19/12: el freno corta también lo que habla
 #     con terceros); `off` la vuelve a arrancar si estaba activa. Su parte de agendar además ve el flag (drop-in 18/12).
+#     Las labores de Hermes son una plantilla (alma-labor@.service, disparada por alma-labor-<x>.timer): tras
+#     los timers se paran por patrón todas las instancias en marcha y se comprueba que no queda ninguna.
+#     `off` no las arranca (un solo disparo por timer) (22/12).
 #     mia-soho-poda.timer NO se toca A PROPÓSITO (R8, 14/12): solo borra en local las copias de Soho
 #     de más de 72 h (`soho-sync.sh --solo-poda`, nunca llama a rclone); la retención no se pausa.
 # Disparo remoto (R8): kill-remoto.py (launchd, ntfy) ejecuta `kill-switch.sh on` ante «ALMA KILL ON»
@@ -41,7 +44,8 @@
 # Uso:  kill-switch.sh [on|off|status]   KILL_DRY_RUN=1 simula sin tocar nada.
 # Overrides (tests): KILL_LABEL, KILL_FLAG, KILL_LOG, KILL_VPS(0/1), KILL_SSH_HOST, KILL_VPS_CONTAINER, KILL_SSH_CMD,
 #   KILL_LAUNCHCTL (doble de launchctl en los tests), KILL_VPS_TIMERS (lista separada por espacios;
-#   vacía = no tocar timers), KILL_VPS_FLAG (ruta absoluta del flag en el VPS), KILL_VPS_STATE
+#   vacía = no tocar timers ni, salvo que se den, las plantillas), KILL_VPS_PLANTILLAS (patrones
+#   `nombre@*.service`; vacía = no tocar), KILL_VPS_FLAG (ruta absoluta del flag en el VPS), KILL_VPS_STATE
 #   (registro del estado previo, ver arriba).
 # status sale !=0 si el estado es indeterminado (launchctl falla, VPS inaccesible, consulta fallida).
 set -u
@@ -57,6 +61,8 @@ LCTL="${KILL_LAUNCHCTL:-launchctl}"
 SSH_HOST="${KILL_SSH_HOST:-oracle-staging}"
 VPS_CONTAINER="${KILL_VPS_CONTAINER:-hermes}"
 VPS_TIMERS="${KILL_VPS_TIMERS-alma-relevo.timer mia-soho-sync.timer puente.timer alma-proactiva.timer alma-labor-vigilancia.timer alma-labor-cierre.timer alma-labor-semanal.timer aios-pull.timer mia-voz.service}"
+VPS_PLANTILLAS="${KILL_VPS_PLANTILLAS-alma-labor@*.service}"
+[ -z "$VPS_TIMERS" ] && [ -z "${KILL_VPS_PLANTILLAS+x}" ] && VPS_PLANTILLAS=""   # sin timers, sin systemctl
 VPS_FLAG="${KILL_VPS_FLAG:-/var/lib/alma/KILL}"
 VPS_STATE="${KILL_VPS_STATE:-$HOME/.hermes/kill-switch.vps-timers}"
 LOCK="${KILL_LOCK:-$HOME/.hermes/kill-switch.lock}"
@@ -120,6 +126,12 @@ gateway_habilitado() {
 
 # Rechaza valores con metacaracteres (van a un shell remoto): evita inyección por variable.
 valida_unidad() { case "$1" in ''|*[!A-Za-z0-9._@-]*) return 1;; esac; return 0; }
+# Solo `nombre@*.service`: el patrón viaja entre comillas simples al shell remoto y lo expande systemctl.
+valida_plantilla() {
+  case "$1" in *'@*.service') ;; *) return 1 ;; esac
+  case "${1%'@*.service'}" in ''|*[!A-Za-z0-9._-]*) return 1 ;; esac
+  return 0
+}
 valida_vps() {
   [ "$VPS" = "1" ] || return 0
   case "$SSH_HOST" in *[!A-Za-z0-9._-]*) echo "error: KILL_SSH_HOST inválido ($SSH_HOST)" >&2; exit 2;; esac
@@ -128,12 +140,25 @@ valida_vps() {
     valida_unidad "$t" || { echo "error: KILL_VPS_TIMERS inválido ($t)" >&2; exit 2; }
   done
   case "$VPS_TIMERS" in *[!A-Za-z0-9._@\ -]*) echo "error: KILL_VPS_TIMERS inválido ($VPS_TIMERS)" >&2; exit 2;; esac
+  set -f   # los patrones llevan `*`: sin expansión contra el directorio local
+  for p in $VPS_PLANTILLAS; do
+    valida_plantilla "$p" || { echo "error: KILL_VPS_PLANTILLAS inválido ($p)" >&2; exit 2; }
+  done
+  set +f
   case "$VPS_FLAG" in /*) ;; *) echo "error: KILL_VPS_FLAG debe ser absoluto ($VPS_FLAG)" >&2; exit 2;; esac
   case "$VPS_FLAG" in *[!A-Za-z0-9._/-]*|*/|*..*) echo "error: KILL_VPS_FLAG inválido ($VPS_FLAG)" >&2; exit 2;; esac
 }
 en_lista_blanca() { for w in $VPS_TIMERS; do [ "$w" = "$1" ] && return 0; done; return 1; }
-# El .service que dispara un timer (convención systemd: mismo nombre). Vacío si no es .timer.
-servicio_de() { case "$1" in *.timer) echo "${1%.timer}.service";; *) echo "";; esac; }
+# El .service que dispara un timer (convención systemd: mismo nombre). Vacío si no es .timer, o si el timer
+# dispara una instancia de plantilla (alma-labor-x.timer → alma-labor@x.service): esas van por patrón, y
+# `alma-labor-x.service` no existe (is-active diría «inactive» y daría por parada una labor en marcha).
+servicio_de() {
+  case "$1" in *.timer) ;; *) return 0 ;; esac
+  set -f
+  for p in $VPS_PLANTILLAS; do case "$1" in "${p%'@*.service'}"-*) set +f; return 0 ;; esac; done
+  set +f
+  echo "${1%.timer}.service"
+}
 
 # Flag LOCAL: crea el directorio y comprueba el resultado. Sin flag, guard-hermes-crons no
 # re-corta lo que reaparezca: un fallo aquí es un freno incompleto (rc!=0), nunca silencio.
@@ -199,6 +224,17 @@ vps_unidad_habilitada() {
     *[!a-z-]*) echo "?" ;;
     *) echo deshabilitado ;;
   esac
+}
+# Instancias en marcha de una plantilla (un oneshot en marcha está `activating`): imprime sus nombres.
+# rc 2 = no pude consultar o listado irreconocible (nunca «ninguna»).
+vps_instancias() {
+  l="$(ssh_vps "systemctl list-units --all --plain --no-legend '$1'" 2>/dev/null)" || return 2
+  printf '%s\n' "$l" | awk 'NF == 0 { next }
+    $1 !~ /@.*\.service$/ { mal = 1; next }
+    $3 == "inactive" || $3 == "failed" { next }
+    $3 ~ /^(active|activating|deactivating|reloading|refreshing)$/ { print $1; next }
+    { mal = 1 }
+    END { exit mal ? 2 : 0 }'
 }
 vps_flag_puesto() {
   ssh_vps "test -e $VPS_FLAG" >/dev/null 2>&1   # -e: como soho-sync y eco (careo r3)
@@ -406,6 +442,10 @@ case "${1:-status}" in
       vps_systemctl disable $VPS_TIMERS
       vps_systemctl "disable --runtime" $VPS_TIMERS   # también la habilitación hasta-reinicio
       vps_systemctl stop $VPS_TIMERS $svcs
+      # Labores ya en marcha, DESPUÉS de sus timers (si no, un timer podría disparar otra entre medias).
+      set -f
+      for p in $VPS_PLANTILLAS; do vps_systemctl stop "'$p'"; done
+      set +f
     else
       [ "$SIN_CERROJO" = "1" ] || escribe_registro
     fi
@@ -453,6 +493,13 @@ case "${1:-status}" in
             *) echo "⚠ VPS: no pude consultar si $t está habilitado (no verificado)" >&2; rc=1 ;;
           esac
         done
+        set -f
+        for p in $VPS_PLANTILLAS; do
+          vivas="$(vps_instancias "$p")"; e=$?
+          for u in $vivas; do echo "⚠ VPS: $u SIGUE activo" >&2; rc=1; done
+          [ "$e" = "0" ] || { echo "⚠ VPS: no pude consultar las instancias de $p (no verificado)" >&2; rc=1; }
+        done
+        set +f
         vps_flag_puesto; case $? in
           0) ;;
           1) echo "⚠ VPS: NO está el flag $VPS_FLAG (los procesos no verán el kill)" >&2; rc=1 ;;
@@ -583,6 +630,13 @@ case "${1:-status}" in
           [ "$h" = "?" ] && { h="(no pude consultar)"; rc=1; }
           echo "vps $t: $a, $h"
         done
+        set -f
+        for p in $VPS_PLANTILLAS; do
+          if vivas="$(vps_instancias "$p")"; then
+            if [ -n "$vivas" ]; then echo "vps $p: activas: $(echo $vivas)"; else echo "vps $p: ninguna activa"; fi
+          else echo "vps $p: (no pude consultar)"; rc=1; fi
+        done
+        set +f
         vps_flag_puesto; case $? in
           0) echo "vps flag: ON ($VPS_FLAG)" ;;
           1) echo "vps flag: off" ;;
