@@ -13,7 +13,7 @@ opencode   ──┤──► LiteLLM proxy (localhost:4000/v1)
 hermes     ──┤         │
 scripts    ──┘         ├── PLANO LOCAL (sensible — dato nunca sale del Mac)
                        │   LM Studio (localhost:1234): Nex-N2-mini · R1-8B · Qwen3.5-9B
-                       │                               gpt-oss-20b · Phi-4 · Gemma-E4B
+                       │                               gpt-oss-20b · Gemma-E4B · Muse
                        │   Antigravity (localhost:4010): gpt-oss-120B · gpt-oss-20B (0 GPU)
                        │
                        └── PLANO CLOUD (NO sensible — por decisión consciente del operador)
@@ -37,7 +37,6 @@ scripts    ──┘         ├── PLANO LOCAL (sensible — dato nunca sale
 | `local-fast` | **Qwen3.5-9B MLX** (no-think template) | ~6 GB | 32k | Explorador RESIDENTE — lookups, commits, bot Telegram |
 | `local-embed` | Qwen3-Embedding-0.6B | ~0.6 GB | — | RAG |
 | `local-reasoner` | gpt-oss-20b (OpenAI) | ~12 GB | — | Razonamiento pesado local JIT |
-| `local-reviewer-ms` | Phi-4-reasoning-plus MLX | ~8 GB | — | Revisor capa 1 careo (linaje Microsoft ≠ Qwen) |
 | `local-auditor` | Gemma-4-E4B-IT MLX | ~3 GB | 8k | Auditor sensible JIT (linaje Google ≠ Qwen) |
 | `local-uncensored` | Josiefied-Qwen3-30B-A3B abliterado | ~18 GB | — | Red-team / brainstorm; JIT, NUNCA residente |
 
@@ -192,5 +191,6 @@ La auditoría completa (por qué estos modelos y no los de la conversación con 
 | **v5.4** | 2026-09-07 | Revisores: local-reasoner (gpt-oss-20b), local-reviewer-ms (Phi-4), local-auditor (Gemma); cloud-reasoning |
 | **v5.5** | 2026-09-08/09 | Orquestador local Qwen3.6-35B → **Nex-N2-mini**; Coder-30B reemplazado por Nex en local-coder |
 | **v5.6** | 2026-09-10/27 | **DOS PLANOS**: cloud orquesta, Nex protege sensible. Tripwire steps:40. Opción b RAM: solo explorador residente; Nex y R1-8B JIT. cloud-agentic = V4.1-Flash (primario opencode 01/10). data_collection:deny en todos los aliases cloud (02/10) |
+| **v5.x** | 2026-12-22 | Retirados Phi-4 y `local-reviewer-ms` (44/100 en el banco del 17/12). Careo duro = `local-reasoner` y después `local-documentos` (Muse) |
 
 El detalle de incidentes, decisiones y §§ concretos: `~/llm-stack/sistema-agentico.md`.

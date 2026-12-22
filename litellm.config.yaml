@@ -93,13 +93,8 @@ model_list:
       api_base: http://localhost:1234/v1
       api_key: lm-studio
 
-  # Phi-4-reasoning-plus (Microsoft): revisor dedicado NO-Qwen de la Capa 1 del careo
-  # (voto de linaje independiente). Denso 14B, ~8GB. Carga JIT.
-  - model_name: local-reviewer-ms
-    litellm_params:
-      model: openai/phi-4-reasoning-plus-mlx
-      api_base: http://localhost:1234/v1
-      api_key: lm-studio
+  # 2026-12-22: retirado local-reviewer-ms (Phi-4: 0/2 en auditoría, borrado). El modo duro del
+  # careo local usa local-documentos (Muse) como segundo revisor.
 
   # Josiefied-Qwen3-30B-A3B abliterado (MoE): generalista SIN FRENOS, bajo demanda.
   # 100% local => frontera intacta. Carga JIT, NUNCA residente. Uso: brainstorm/red-team propio.

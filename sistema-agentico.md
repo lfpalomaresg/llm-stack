@@ -17,7 +17,6 @@
 | `local-general` · `local-coder` | gpt-oss-20b (desde 18/12/2026; antes Nex-N2-mini) | 12 GB | orquestación/código |
 | `local-auditor` | Gemma-4-E4B | 6,5 GB | careo local (rutina) y material sensible |
 | `local-reasoner` | gpt-oss-20b | 12 GB | careo local, revisor principal (rutina y duro) |
-| `local-reviewer-ms` | Phi-4-reasoning-plus | 8 GB | careo local `--duro` y suplente |
 | `local-uncensored` | Josiefied-Qwen3-30B-A3B | 17 GB | auditoría de código, red-team de seguridad, round de automejora |
 | `local-documentos` | Muse Glimmer 30B (Meta) | 18 GB | documentos sensibles con números o imagen (facturas, GM, PDF); JIT con descarga a 10 min, oculto en opencode; desde 13/12, sin trabajo hasta R8 de Alma |
 | `local-embed` | Qwen3-Embedding-0.6B | 0,6 GB | embeddings |
@@ -1092,6 +1091,7 @@ extracción de documentos, cuentas de hotel) + 3 de imagen. Informe y scripts:
 - Cambiado: `litellm.config.yaml` (+offline regenerado), `stack.sh` GENERAL, `enrutar.sh`
   CODER_ID/GENERAL_ID, `careo-local.py` (GRANDES y suplente qwen → `local-documentos`/Muse,
   porque `local-general` ya es familia openai). Backups `*.bak.20261218-nex-a-gptoss`.
+- **22/12/2026 — Phi-4 retirado:** borrado de LM Studio y alias `local-reviewer-ms` quitado de LiteLLM; el careo `--duro` usa `local-reasoner` y después `local-documentos` (Muse). Lo que sigue es la decisión anterior, ya superada.
 - **Phi-4 se mantiene de momento**: es el revisor `microsoft` del careo `--duro`; quitarlo deja el
   careo duro sin linaje independiente. Pendiente de decisión del operador.
 - Restos cosméticos: textos que aún dicen "Nex" (mensajes de `stack.sh`, `@nexn2` en opencode,

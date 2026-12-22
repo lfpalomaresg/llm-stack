@@ -55,12 +55,6 @@ local-reasoner:
   reasoning: true
   limit: { context: 32768, output: 8192 }
 
-local-reviewer-ms:
-  name: "Phi-4-reasoning-plus · revisor local"
-  tool_call: false
-  reasoning: true
-  limit: { context: 16384, output: 4096 }
-
 local-auditor:
   name: "Gemma-4-E4B · auditor local sensible (solo vía enrutar.sh)"
   tool_call: false
