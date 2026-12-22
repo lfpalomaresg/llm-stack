@@ -35,6 +35,8 @@ exit 0
 EOF
 # VPS: $V/hermes = contenedor arriba; $V/flag; $V/active/<u>; $V/enabled/<u>; $V/down (SSH 255);
 # $V/failon = subcadenas de comando que devuelven 255; $V/stuck/<u> = no para; $V/nostart/<u>.
+# $V/list-basura = list-units devuelve una línea con un estado desconocido.
+# Las instancias de plantilla (alma-labor@x.service) en marcha son $V/active/<u> (oneshot: activating).
 V="$TMP/vps"; mkdir -p "$V/active" "$V/enabled" "$V/stuck" "$V/nostart"
 cat > "$TMP/fake-ssh" <<'EOF'
 #!/bin/sh
@@ -57,12 +59,20 @@ case "$cmd" in
   "systemctl is-active "*) set -- $cmd; [ -e "$V/active/$3" ] && echo active || echo inactive; exit 0 ;;
   "systemctl is-enabled "*) set -- $cmd
     if [ -e "$V/enabled/$3" ]; then echo enabled; elif [ -e "$V/enabled-rt/$3" ]; then echo enabled-runtime; else echo disabled; fi; exit 0 ;;
+  "systemctl list-units "*)
+    pat="${cmd#*\'}"; pat="${pat%\'*}"
+    for f in "$V/active/"$pat; do [ -e "$f" ] && echo "${f##*/} loaded activating start Alma - labor de Hermes"; done
+    echo "alma-labor@vieja.service loaded inactive dead Alma - labor de Hermes"
+    echo "alma-labor@rota.service loaded failed failed Alma - labor de Hermes"
+    [ -e "$V/list-basura" ] && echo "Welcome to the server"
+    exit 0 ;;
   "sudo -n systemctl "*)
-    set -- $cmd; verbo="$4"; shift 4; rt=""
+    set -f; set -- $cmd; set +f; verbo="$4"; shift 4; rt=""
     [ "${1:-}" = "--runtime" ] && { rt=1; shift; }
     mkdir -p "$V/enabled-rt"
     for u; do case "$verbo$rt" in
-      stop) [ -e "$V/stuck/$u" ] || rm -f "$V/active/$u" ;;
+      stop) u="${u#\'}"; u="${u%\'}"   # el shell remoto quita las comillas; systemctl expande el patrón
+            for f in "$V/active/"$u; do [ -e "$f" ] && { [ -e "$V/stuck/${f##*/}" ] || rm -f "$f"; }; done ;;
       start) [ -e "$V/nostart/$u" ] || : > "$V/active/$u" ;;
       enable) : > "$V/enabled/$u" ;;
       enable1) : > "$V/enabled-rt/$u" ;;
@@ -567,5 +577,62 @@ out=$(PATH="$TMP/mvbin:$PATH" KILL_VPS=1 KILL_VPS_STATE="$TMP/rd/estado" sh "$KS
 out=$(KILL_VPS=1 KILL_VPS_STATE="$TMP/rd/estado" sh "$KS" off 2>&1); rc=$?
 [ "$rc" -ne 0 ] || fail "off tras una ampliación sin registro no puede salir 0 ($out)"
 [ -f "$TMP/rd/estado" ] || fail "off no debe borrar el registro en ese caso"; ok
+
+# ===================== 22/12: labores = plantilla alma-labor@.service =====================
+# Los timers alma-labor-<x>.timer disparan alma-labor@<x>.service (no alma-labor-<x>.service, que no existe).
+labor() { : > "$V/active/alma-labor@$1.service"; }
+# 41) una labor ya en marcha (también una lanzada a mano) se para con el on, y queda verificado
+reset_estado; labor cierre; labor a-mano
+out=$(KILL_VPS=1 sh "$KS" on 2>&1); rc=$?
+[ -e "$V/active/alma-labor@cierre.service" ] && fail "on deberia parar la labor en marcha ($out)"
+[ -e "$V/active/alma-labor@a-mano.service" ] && fail "on deberia parar toda instancia de alma-labor@ ($out)"
+[ "$rc" -eq 0 ] || fail "on parando las labores deberia salir 0 (rc=$rc, $out)"
+grep -qF "systemctl stop 'alma-labor@*.service'" "$V/log" || fail "el patrón debe llegar entrecomillado al VPS ($(cat "$V/log"))"
+grep -qE "alma-labor-[a-z]+\.service" "$V/log" && fail "no debe usar unidades alma-labor-x.service, que no existen ($(cat "$V/log"))"
+# las labores se paran DESPUÉS que sus timers (si no, un timer podría disparar otra entre medias)
+lt=$(grep -n "systemctl stop .*alma-labor-cierre.timer" "$V/log" | head -n 1 | cut -d: -f1)
+ls_=$(grep -nF "systemctl stop 'alma-labor@*.service'" "$V/log" | head -n 1 | cut -d: -f1)
+[ -n "$lt" ] && [ -n "$ls_" ] && [ "$lt" -lt "$ls_" ] || fail "parar timers antes que las labores (timers=$lt labores=$ls_)"; ok
+# 41b) off NO arranca las labores (un solo disparo, del timer)
+: > "$V/log"; out=$(KILL_VPS=1 sh "$KS" off 2>&1); rc=$?
+[ "$rc" -eq 0 ] || fail "off tras parar labores deberia salir 0 (rc=$rc, $out)"
+grep -q "alma-labor@" "$V/log" && fail "off no debe tocar las instancias de labores ($(cat "$V/log"))"; ok
+# 42) una labor que no para => PARCIAL nombrándola
+reset_estado; labor semanal; : > "$V/stuck/alma-labor@semanal.service"
+out=$(KILL_VPS=1 sh "$KS" on 2>&1); rc=$?
+[ "$rc" -eq 1 ] || fail "on con una labor viva deberia salir 1 (rc=$rc, $out)"
+echo "$out" | grep -qF "alma-labor@semanal.service" || fail "on deberia nombrar la labor viva ($out)"
+echo "$out" | grep -q "VERIFICADO" && fail "on con una labor viva no puede decir VERIFICADO ($out)"
+echo "$out" | grep -qE "alma-labor@(vieja|rota)" && fail "una instancia inactiva o fallida no cuenta como activa ($out)"; ok
+# 43) «no pude listar» o salida irreconocible != «ninguna activa»
+reset_estado; printf 'systemctl list-units\n' > "$V/failon"
+out=$(KILL_VPS=1 sh "$KS" on 2>&1); rc=$?; rm -f "$V/failon"
+[ "$rc" -ne 0 ] || fail "on sin poder listar las labores no puede salir 0 ($out)"
+echo "$out" | grep -q "VERIFICADO" && fail "on sin poder listar las labores no puede decir VERIFICADO ($out)"; ok
+reset_estado; : > "$V/list-basura"
+out=$(KILL_VPS=1 sh "$KS" on 2>&1); rc=$?
+[ "$rc" -ne 0 ] || fail "on con un listado irreconocible no puede salir 0 ($out)"; ok
+# 44) status dice qué labores siguen en marcha, y si no puede consultarlo sale !=0
+reset_estado; labor vigilancia
+out=$(KILL_VPS=1 sh "$KS" status 2>&1); rc=$?
+[ "$rc" -eq 0 ] || fail "status con consultas bien deberia salir 0 (rc=$rc, $out)"
+echo "$out" | grep -F "alma-labor@*.service" | grep -qF "alma-labor@vigilancia.service" || fail "status deberia nombrar la labor en marcha ($out)"
+rm -f "$V/active/alma-labor@vigilancia.service"
+out=$(KILL_VPS=1 sh "$KS" status 2>&1)
+echo "$out" | grep -F "alma-labor@*.service" | grep -q "ninguna activa" || fail "status sin labores deberia decir 'ninguna activa' ($out)"
+printf 'systemctl list-units\n' > "$V/failon"
+out=$(KILL_VPS=1 sh "$KS" status 2>&1); rc=$?; rm -f "$V/failon"
+[ "$rc" -ne 0 ] || fail "status sin poder listar las labores deberia salir !=0 ($out)"
+echo "$out" | grep -F "alma-labor@*.service" | grep -q "no pude consultar" || fail "status deberia decirlo ($out)"; ok
+# 45) el patrón va a un shell remoto: valores raros se rechazan antes de tocar nada
+for malo in "alma-labor@*.service;reboot" "a'b@*.service" '$(id)@*.service' "*" "*.service" "sshd@*.socket"; do
+  reset_estado
+  out=$(KILL_VPS=1 KILL_VPS_PLANTILLAS="$malo" sh "$KS" on 2>&1); rc=$?
+  [ "$rc" -eq 2 ] || fail "KILL_VPS_PLANTILLAS=[$malo] deberia rechazarse (rc=$rc, $out)"
+  [ -s "$V/log" ] && fail "con una plantilla inválida no debe ejecutar nada ($(cat "$V/log"))"
+done; ok
+# 45b) el simulacro enuncia la parada de las labores
+out=$(KILL_DRY_RUN=1 KILL_VPS=1 sh "$KS" on 2>&1)
+echo "$out" | grep -qF "systemctl stop 'alma-labor@*.service'" || fail "on dry deberia enunciar la parada de las labores ($out)"; ok
 
 echo "OK — $N/$N kill-switch"
