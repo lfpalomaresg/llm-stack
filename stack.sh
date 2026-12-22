@@ -1,4 +1,8 @@
 #!/bin/zsh
+# 2026-12-22 (R8.1, OK operador): CORS cerrado. Sin esto LiteLLM responde `Access-Control-Allow-Origin: *`
+# y cualquier web abierta en el navegador podría usar :4000 (sin clave aún: la clave maestra es tarea aparte,
+# PENDING_MAC 22/12). Ningún consumidor propio entra por navegador. Vuelta atrás: stack.sh.bak.20261222-cors.
+export LITELLM_CORS_ORIGINS="http://127.0.0.1:4000"
 # LLM Stack v5.6 — control del stack local
 # Uso: stack.sh start | stop | code | general | agente | ligero | voz | voz-stop | offline | online | modo | status | daemon
 #      Variables: FORCE=1 → permite desalojar un grande en uso (uso consciente)
