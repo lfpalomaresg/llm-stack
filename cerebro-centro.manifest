@@ -19,6 +19,7 @@ com.luisfran.knowledge-radar-mensual    # radar que produce contenido
 com.luisfran.sistema-publicar           # publica skills a Drive (acción externa-ish)
 com.luisfran.tablewise-weekly-summary   # genera/entrega resumen semanal
 com.luisfran.alma-aprendizaje           # R9: aplica solo lo de nivel bajo a SABER cada noche (05:40)
+com.luisfran.alma-aprendizaje-matinal   # R9 rodaja 3: pide cada mañana (09:30) el OK del paquete por el móvil
 #
 # --- EXCLUIDOS A PROPÓSITO (NO se tocan; aquí solo como registro, van comentados) ---
 # ai.hermes.gateway            -> lo corta kill-switch.sh (Mac + VPS)
