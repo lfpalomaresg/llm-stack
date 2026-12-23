@@ -26,7 +26,7 @@ scripts    ──┘         ├── PLANO LOCAL (sensible — dato nunca sale
 **Regla nº1: nadie carga modelos excepto LM Studio.** hermes desktop/CLI y opencode son clientes finos.
 **Ley de frontera (v5.6):** Claude Code, opencode y hermes son orquestadores de NUBE — el dato sensible (Soho/cliente/personal) lo procesa gpt-oss-20b en local, nunca pegado en el contexto de la nube. El salto a cloud sobre datos sensibles es DECISIÓN CONSCIENTE del operador, jamás automático.
 
-## Modelos (v5.6 — 2026-10-02, 19 alias LiteLLM)
+## Modelos (contrastado con `litellm.config.yaml` el 2026-12-23, 24 alias LiteLLM)
 
 ### Local (LM Studio, localhost:1234)
 
@@ -39,6 +39,8 @@ scripts    ──┘         ├── PLANO LOCAL (sensible — dato nunca sale
 | `local-reasoner` | gpt-oss-20b (OpenAI) | ~12 GB | — | Razonamiento pesado local JIT |
 | `local-auditor` | Gemma-4-E4B-IT MLX | ~3 GB | 8k | Auditor sensible JIT (linaje Google ≠ Qwen) |
 | `local-uncensored` | Josiefied-Qwen3-30B-A3B abliterado | ~18 GB | — | Red-team / brainstorm; JIT, NUNCA residente |
+| `local-documentos` | Muse-Glimmer-30B (desde 13/12) | ~18-19 GB | — | Documentos sensibles con cifras o imagen; revisor fuerte del careo `--duro`. Solo bajo demanda y con OK del operador |
+| `local-vision` | Qwen3.5-9B MLX (el del explorador) | ~6 GB | 32k | Imágenes sensibles (`vision-local`) |
 
 ### Gratis vía Antigravity CLI (agy-bridge, localhost:4010, 0 GPU local)
 
@@ -51,14 +53,18 @@ scripts    ──┘         ├── PLANO LOCAL (sensible — dato nunca sale
 
 | Alias | Modelo real | Precio aprox* | Ctx | Rol |
 |---|---|---|---|---|
-| `cloud-agentic` | DeepSeek-V4.1-Flash | $0.14-0.30/$0.56-1.20/M | 1M | **Primario opencode** (agéntico rápido; 2-3× más rápido que V4-Pro) |
-| `cloud-coder-value` | DeepSeek-V4-Pro | ~$1.5-1.7/$0.42/M* | 1M | Escalado valor · default hermes (`dpsk`) |
-| `cloud-megacontext` | DeepSeek-V4-Pro | ~$1.5-1.7/$0.42/M* | 1M | Repo entero + logs (alias semántico hermes) |
+| `cloud-agentic` | DeepSeek-V4.1-Flash-1017 (desde 18/10) | $0.05-0.15/$0.24-0.60/M | 1M | **Primario opencode** (agéntico rápido; 2-3× más rápido que V4-Pro) |
+| `cloud-coder-value` | DeepSeek-V4.1-Flash-1017 (desde 18/10) | $0.05-0.15/$0.24-0.60/M | 1M | Escalado valor · default hermes (`dpsk`) |
+| `cloud-megacontext` | DeepSeek-V4.1-Flash-1017 (desde 18/10) | $0.05-0.15/$0.24-0.60/M | 1M | Repo entero + logs (alias semántico hermes) |
 | `cloud-coder` | GLM-5.3 (Z-AI) | $1.40/$4.40/M | 1.3M | Código duro (5× menos verboso que GLM-5.2) |
 | `cloud-coder-flash` | GLM-5.3-Flash | $0.075/$0.25/M | — | Código valor (38× más barato que GLM-5.2 por tarea) |
-| `cloud-reasoning` | DeepSeek-V3.2 | $0.27/$0.40/M | 164k | Razonamiento barato |
+| `cloud-reasoning` | DeepSeek-V4.1-Flash-1017 (desde 18/10) | $0.05-0.15/$0.24-0.60/M | 1M | Razonamiento barato |
 | `cloud-megacontext-max` | Kimi-K3 | $3/$15/M | 1M | Techo multimodal duro |
-| `cloud-vision` | MiniMax-M3 | $0.30/$1.20/M | 1M | Vídeo / docs visuales pesados |
+| `cloud-vision` | MiniMax-M3.1-Flash (desde 04/11) | $0.15/$0.60/M | 1M | Vídeo / docs visuales pesados |
+| `cloud-sec` | Mistral-Large-4 (desde 27/11) | $0.70/$2.10/M | 1M | Auditoría de seguridad; `max_tokens` ≥ 8000 |
+| `cloud-openai` | gpt-5.4-mini (04/11) | — | — | Alias paralelo de prueba |
+| `cloud-pro-legacy` | DeepSeek-V4-Pro | $0.21/$0.42/M* | 1M | Reserva, sin cablear |
+| `cloud-qwen4-reserva` | Qwen4-35B-A3B (11/12) | $0.024/$0.144/M | 1M | Reserva, sin cablear |
 
 *Con `data_collection: deny` (todos los aliases desde 2026-10-02): OpenRouter excluye proveedores baratos de alto riesgo (Baidu, StreamLake) → V4-Pro sube de ~$0.21 a ~$1.5-1.7/M entrada. La ganancia es privacidad garantizada.
 
@@ -95,7 +101,7 @@ Los JIT (gpt-oss-20b, MiMo-9B) entran bajo demanda vía LiteLLM y salen solos po
 
 ## Archivos del stack
 
-- `~/llm-stack/litellm.config.yaml` — 19 alias, enrutado. **Cambiar un modelo = editar aquí, cero cambios en clientes.**
+- `~/llm-stack/litellm.config.yaml` — 24 alias, enrutado. **Cambiar un modelo = editar aquí, cero cambios en clientes.**
 - `~/llm-stack/stack.sh` — control de perfiles (v5.6).
 - `~/llm-stack/sistema-agentico.md` — historial completo de versiones §1-§22, decisiones, incidentes.
 - `~/llm-stack/.venv/` — LiteLLM (última versión estable instalada).

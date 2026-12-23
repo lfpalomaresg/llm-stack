@@ -807,6 +807,7 @@ Secciones actualizadas:
 > Fotografía del estado real del stack. La toma Claude (Dispatch/Cowork) tras el ciclo de 3
 > loops de automejora autónoma sobre el sistema agentico completo (Mac + HP + iPhone).
 > Leer antes de proponer cambios de arquitectura en futuros ciclos.
+> **Foto histórica del 02/10:** Nex, R1-8B y Phi-4 ya no existen (retirados el 18/12, el 19/10 y el 22/12). Los modelos de hoy están en `llm-stack-v5.md`.
 
 ### Estado hardware
 | Equipo | Rol agentico | Stack IA local |
@@ -1092,7 +1093,7 @@ extracción de documentos, cuentas de hotel) + 3 de imagen. Informe y scripts:
   CODER_ID/GENERAL_ID, `careo-local.py` (GRANDES y suplente qwen → `local-documentos`/Muse,
   porque `local-general` ya es familia openai). Backups `*.bak.20261218-nex-a-gptoss`.
 - **22/12/2026 — Phi-4 retirado:** borrado de LM Studio y alias `local-reviewer-ms` quitado de LiteLLM; el careo `--duro` usa `local-reasoner` y después `local-documentos` (Muse). Lo que sigue es la decisión anterior, ya superada.
-- **Phi-4 se mantiene de momento**: es el revisor `microsoft` del careo `--duro`; quitarlo deja el
+- *(superado el 22/12)* **Phi-4 se mantiene de momento**: es el revisor `microsoft` del careo `--duro`; quitarlo deja el
   careo duro sin linaje independiente. Pendiente de decisión del operador.
 - Restos cosméticos: textos que aún dicen "Nex" (mensajes de `stack.sh`, `@nexn2` en opencode,
   `round-automejora.sh`); el enrutador añade `/no_think` (inofensivo con gpt-oss).
