@@ -111,7 +111,8 @@ suelta_cerrojo() {
   LOCK_MIO=0
 }
 run() { if [ "$DRY" = "1" ]; then echo "DRY: $*"; else "$@"; fi; }
-log() { echo "$(ts) $*" >> "$LOG" 2>/dev/null || true; }
+# La simulación no escribe en el log: «ON — corte solicitado» es la prueba de un corte real (23/12).
+log() { [ "$DRY" = "1" ] && return 0; echo "$(ts) $*" >> "$LOG" 2>/dev/null || true; }
 # launchctl list capturado UNA vez: un fallo de la consulta NO debe contar como "ausente".
 LCTL_OUT=""; LCTL_OK=1
 snapshot_lctl() { LCTL_OUT="$("$LCTL" list 2>/dev/null)"; LCTL_OK=$?; }
