@@ -151,6 +151,10 @@ KILL_VPS=1 KILL_VPS_CONTAINER='h; echo pwn' sh "$KS" on >/dev/null 2>&1; [ "$?" 
 # 10) on/off en dry salen 0
 KILL_DRY_RUN=1 sh "$KS" on  >/dev/null 2>&1; [ "$?" -eq 0 ] || fail "on dry deberia salir 0"
 KILL_DRY_RUN=1 sh "$KS" off >/dev/null 2>&1; [ "$?" -eq 0 ] || fail "off dry deberia salir 0"; ok
+# 10b) la simulación no deja rastro en el log: un «ON — corte solicitado» de un ensayo parecía un corte real (23/12)
+printf 'previo\n' > "$KILL_LOG"
+KILL_DRY_RUN=1 KILL_VPS=1 sh "$KS" on >/dev/null 2>&1; KILL_DRY_RUN=1 KILL_VPS=1 sh "$KS" off >/dev/null 2>&1
+[ "$(cat "$KILL_LOG")" = "previo" ] || fail "on/off en DRY_RUN NO deben escribir en el log ($(cat "$KILL_LOG"))"; ok
 # 15) on DRY con VPS: deshabilita y para los timers Y sus .service, deja el flag del VPS; también mia-voz (decisión 19/12)
 out=$(KILL_DRY_RUN=1 KILL_VPS=1 sh "$KS" on)
 for t in alma-relevo.timer mia-soho-sync.timer puente.timer; do
