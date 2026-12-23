@@ -12,7 +12,7 @@ Claude Code ─┐
 opencode   ──┤──► LiteLLM proxy (localhost:4000/v1)
 hermes     ──┤         │
 scripts    ──┘         ├── PLANO LOCAL (sensible — dato nunca sale del Mac)
-                       │   LM Studio (localhost:1234): Nex-N2-mini · R1-8B · Qwen3.5-9B
+                       │   LM Studio (localhost:1234): MiMo-9B · Qwen3.5-9B
                        │                               gpt-oss-20b · Gemma-E4B · Muse
                        │   Antigravity (localhost:4010): gpt-oss-120B · gpt-oss-20B (0 GPU)
                        │
@@ -24,7 +24,7 @@ scripts    ──┘         ├── PLANO LOCAL (sensible — dato nunca sale
 ```
 
 **Regla nº1: nadie carga modelos excepto LM Studio.** hermes desktop/CLI y opencode son clientes finos.
-**Ley de frontera (v5.6):** Claude Code, opencode y hermes son orquestadores de NUBE — el dato sensible (Soho/cliente/personal) lo procesa Nex en local, nunca pegado en el contexto de la nube. El salto a cloud sobre datos sensibles es DECISIÓN CONSCIENTE del operador, jamás automático.
+**Ley de frontera (v5.6):** Claude Code, opencode y hermes son orquestadores de NUBE — el dato sensible (Soho/cliente/personal) lo procesa gpt-oss-20b en local, nunca pegado en el contexto de la nube. El salto a cloud sobre datos sensibles es DECISIÓN CONSCIENTE del operador, jamás automático.
 
 ## Modelos (v5.6 — 2026-10-02, 19 alias LiteLLM)
 
@@ -32,8 +32,8 @@ scripts    ──┘         ├── PLANO LOCAL (sensible — dato nunca sale
 
 | Alias | Modelo real | RAM | Ctx | Rol |
 |---|---|---|---|---|
-| `local-general` / `local-coder` | **Nex-N2-mini** (Qwen3.5-35B-A3B, agentic-tuned) | ~20 GB | 32k | Orquestador sensible · código local JIT; ÚNICO grande local |
-| `local-worker` | DeepSeek-R1-0528-Qwen3-8B MLX | ~5 GB | 24k | Workers ×4 con razonamiento (temp 0.6, top_p 0.95) |
+| `local-general` / `local-coder` | **gpt-oss-20b** (desde 18/12; antes Nex-N2-mini) | ~12 GB | 32k | Orquestador sensible · código local JIT; ÚNICO grande local |
+| `local-worker` | MiMo-V2.6-Distill-Qwen-9B (desde 19/10) | ~7 GB | 32k | Workers ×4 con razonamiento (temp 0.6, top_p 0.95) |
 | `local-fast` | **Qwen3.5-9B MLX** (no-think template) | ~6 GB | 32k | Explorador RESIDENTE — lookups, commits, bot Telegram |
 | `local-embed` | Qwen3-Embedding-0.6B | ~0.6 GB | — | RAG |
 | `local-reasoner` | gpt-oss-20b (OpenAI) | ~12 GB | — | Razonamiento pesado local JIT |
@@ -66,11 +66,11 @@ scripts    ──┘         ├── PLANO LOCAL (sensible — dato nunca sale
 
 | Perfil | Cargado | RAM aprox | Cuándo usarlo |
 |---|---|---|---|
-| **AGENTE** (default desde 2026-09-15) | Qwen3.5-9B residente; Nex y R1-8B JIT | ~6 GB + JIT | Opencode (orquestador = V4.1-Flash en cloud) |
-| **GENERAL** | Nex-N2-mini 32k TTL 30 min (descarga el explorador) | ~20 GB | Tareas locales grandes, dato sensible, hermes local |
+| **AGENTE** (default desde 2026-09-15) | Qwen3.5-9B residente; gpt-oss-20b y MiMo-9B JIT | ~6 GB + JIT | Opencode (orquestador = V4.1-Flash en cloud) |
+| **GENERAL** | gpt-oss-20b 32k TTL 30 min (descarga el explorador) | ~12 GB | Tareas locales grandes, dato sensible, hermes local |
 | **LIGERO** | solo explorador | ~6 GB | Batería / background |
 
-| **VOZ** (2026-10-17) | Voicebox (backend + MCP + altavoz) sobre AGENTE/LIGERO | ~1,8 GB (Kokoro) | Voz de agentes (MCP `voicebox`), TTS local en español. **Se niega con Nex cargado y `general` se niega con la voz viva.** Ver `voicebox/README.md` |
+| **VOZ** (2026-10-17) | Voicebox (backend + MCP + altavoz) sobre AGENTE/LIGERO | ~1,8 GB (Kokoro) | Voz de agentes (MCP `voicebox`), TTS local en español. **Se niega con gpt-oss-20b cargado y `general` se niega con la voz viva.** Ver `voicebox/README.md` |
 
 > **Excepción a la Regla nº1** (OK operador, 17/10): Voicebox carga sus propios modelos (MLX) fuera de LM Studio, **solo** vía `stack.sh voz` y nunca junto a GENERAL. Test: `zsh test-perfil-voz.sh`.
 
@@ -84,14 +84,14 @@ Abrir hermes/opencode directamente; estos comandos son para control manual:
 
 ```bash
 ~/llm-stack/stack.sh start     # arranca LM Studio + LiteLLM + perfil AGENTE (LaunchAgent lo hace al login)
-~/llm-stack/stack.sh general   # carga Nex 32k TTL 30 min (descarga explorador)
-~/llm-stack/stack.sh agente    # vuelve a AGENTE (explorador residente, Nex JIT)
+~/llm-stack/stack.sh general   # carga gpt-oss-20b 32k TTL 30 min (descarga explorador)
+~/llm-stack/stack.sh agente    # vuelve a AGENTE (explorador residente, gpt-oss-20b JIT)
 ~/llm-stack/stack.sh ligero    # solo explorador (batería / background)
 ~/llm-stack/stack.sh status    # qué hay cargado + salud de LiteLLM
 ~/llm-stack/stack.sh stop      # parar todo
 ```
 
-Los JIT (Nex, R1-8B) entran bajo demanda vía LiteLLM y salen solos por TTL. El swap AGENTE↔GENERAL tarda ~10-20 s.
+Los JIT (gpt-oss-20b, MiMo-9B) entran bajo demanda vía LiteLLM y salen solos por TTL. El swap AGENTE↔GENERAL tarda ~10-20 s.
 
 ## Archivos del stack
 
@@ -101,7 +101,7 @@ Los JIT (Nex, R1-8B) entran bajo demanda vía LiteLLM y salen solos por TTL. El 
 - `~/llm-stack/.venv/` — LiteLLM (última versión estable instalada).
 - `~/llm-stack/litellm.log` — log del proxy.
 - `~/.config/opencode/` — config de opencode (usa cloud-agentic como modelo primario desde 01/10).
-- `~/.hermes/config.yaml` — provider `llm-stack`, default `local-general` (Nex) / hermes usa cloud-megacontext.
+- `~/.hermes/config.yaml` — provider `llm-stack`, default `local-general` (gpt-oss-20b) / hermes usa cloud-megacontext.
 - ~~Symlink modelo 35B~~ **RETIRADO** 2026-09-10: Qwen3.6-35B-A3B y Coder-30B borrados del disco. No re-descargar sin caso concreto nuevo.
 
 ## Presupuesto (mecanismo anti-susto, 3 capas)
@@ -147,7 +147,7 @@ Validado 2026-08-02: ping a GLM-5.2 vía LiteLLM → "CLOUD OK". Validado 2026-1
 
 **Disciplina de perfiles (v5.6):**
 - Sesión opencode → perfil AGENTE (el default). El orquestador es cloud-agentic (V4.1-Flash); los modelos locales entran JIT solo para tareas sensibles o sin red.
-- Sesión hermes (contexto gigante) → `stack.sh general` (Nex residente 32k).
+- Sesión hermes (contexto gigante) → `stack.sh general` (gpt-oss-20b 32k).
 - Si un agente da "insufficient system resources" → guardarraíl de LM Studio. Cambia de perfil con stack.sh; no es avería.
 
 ## Claude Code conectado directo al stack (MCP, 2026-08-21)

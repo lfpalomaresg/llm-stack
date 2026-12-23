@@ -9,9 +9,9 @@ export LITELLM_CORS_ORIGINS="http://127.0.0.1:4000"
 #
 # Perfiles (nunca 2 grandes a la vez — regla anti-cuelgue):
 #   agente  → SOLO explorador residente (FAST, 32k, sin TTL)  [default · opción b, 2026-09-15]
-#             @worker (MiMo-9B) y @nexn2 (Nex) entran JIT vía LiteLLM al invocarlos.
-#   general → Nex 32k (TTL 30 min) + explorador — lo pide enrutar.sh para local-general
-#   ligero  → solo explorador (descarga Nex)
+#             @worker (MiMo-9B) y @nexn2 (gpt-oss-20b) entran JIT vía LiteLLM al invocarlos.
+#   general → gpt-oss-20b 32k (TTL 30 min) + explorador — lo pide enrutar.sh para local-general
+#   ligero  → solo explorador (descarga gpt-oss-20b)
 #   code    → retirado (redirige a agente)
 # Techos de contexto CONSERVADORES tras el congelón del 2026-08-02 (KV cache
 # se comió la RAM con 80k). Subir solo tras pasar el test de estrés del doc.
@@ -46,7 +46,7 @@ _offline() { [ -f "$OFFLINE_FLAG" ]; }
 CFG="$CFG_ONLINE"; _offline && CFG="$CFG_OFFLINE"
 _guarda_offline() {  # $1 = perfil pedido: en modo offline la RAM la gobierna solo `offline`/`online`
   _offline || return 0
-  echo "Modo offline activo: '$1' no toca la RAM (Nex residente). Salir: stack.sh online"
+  echo "Modo offline activo: '$1' no toca la RAM (gpt-oss-20b residente). Salir: stack.sh online"
   exit 0
 }
 # Verifica el modo REAL del LiteLLM vivo (no el anunciado): offline = sin alias que no sean local-*.
@@ -351,7 +351,7 @@ case "$1" in
     # 2026-09-10 (OK operador): Coder-30B RETIRADO. El código local lo hace Nex.
     # 2026-09-25: en la opción b AGENTE ya no carga Nex (solo el explorador), y el JIT de Nex
     # no cabe con el explorador residente → CODE redirige a GENERAL, que sí lo desaloja.
-    echo "ℹ️  Perfil CODE retirado (Coder-30B fuera): el código local lo hace Nex → cargo GENERAL."
+    echo "ℹ️  Perfil CODE retirado (Coder-30B fuera): el código local lo hace gpt-oss-20b → cargo GENERAL."
     exec "$0" general
     ;;
   general)
@@ -363,13 +363,13 @@ case "$1" in
     # modelos JIT y el explorador lo carga stack.sh, así que hay que desalojarlo a propósito.
     # Al terminar con Nex: `stack.sh agente` devuelve el explorador (lo usan @explorador y el bot).
     if _voz_viva; then
-      echo "⛔ Voicebox está corriendo (PID $(cat "$VOICEBOX_PIDFILE")): no cargo Nex encima. Para la voz con 'stack.sh voz-stop'."
+      echo "⛔ Voicebox está corriendo (PID $(cat "$VOICEBOX_PIDFILE")): no cargo gpt-oss-20b encima. Para la voz con 'stack.sh voz-stop'."
       exit 6
     fi
     _desalojar_intrusos general || exit 5
     lms unload "$FAST" 2>/dev/null
     _cargar "$GENERAL" 32768 1800 \
-      && echo "Perfil GENERAL activo (Nex 32k TTL 30min · explorador descargado: 'stack.sh agente' lo recupera)"
+      && echo "Perfil GENERAL activo (gpt-oss-20b 32k TTL 30min · explorador descargado: 'stack.sh agente' lo recupera)"
     ;;
   agente)
     _require_lms; _lock 60 || exit 4
@@ -391,7 +391,7 @@ case "$1" in
     # (status processing) no se toca: puede estar sirviendo a @nexn2 en otra sesión.
     [ "$(_estado_cargado "$GENERAL")" = "idle" ] && lms unload "$GENERAL" 2>/dev/null
     _cargar "$FAST" 32768 0 \
-      && echo "Perfil AGENTE activo (explorador residente 32k · @worker MiMo-9B y @nexn2 Nex bajo demanda)"
+      && echo "Perfil AGENTE activo (explorador residente 32k · @worker MiMo-9B y @nexn2 gpt-oss-20b bajo demanda)"
     ;;
   offline)
     # Sin internet ni nube: Nex residente (32k, sin TTL) como orquestador + LiteLLM solo con
@@ -402,7 +402,7 @@ case "$1" in
     # vuelve a online (exit 1). Nada se descarga si está respondiendo (salvo FORCE=1).
     _require_lms; _lock 60 || exit 4
     if _voz_viva; then
-      echo "⛔ Voicebox está corriendo (PID $(cat "$VOICEBOX_PIDFILE")): no cargo Nex encima. Para la voz con 'stack.sh voz-stop'."
+      echo "⛔ Voicebox está corriendo (PID $(cat "$VOICEBOX_PIDFILE")): no cargo gpt-oss-20b encima. Para la voz con 'stack.sh voz-stop'."
       exit 6
     fi
     if [ "${FORCE:-0}" != "1" ]; then
@@ -413,7 +413,7 @@ case "$1" in
     "$GEN_OFFLINE" "$CFG_ONLINE" "$CFG_OFFLINE" || { echo "ERROR: no se pudo generar $CFG_OFFLINE; sigo en modo online." >&2; exit 1; }
     _desalojar_intrusos offline || exit 5
     lms unload "$FAST" 2>/dev/null; lms unload "$WORKER" 2>/dev/null
-    _cargar "$GENERAL" 32768 0 || { echo "ERROR: Nex no cargó; sigo en modo online ('stack.sh agente' recupera el explorador)." >&2; exit 1; }
+    _cargar "$GENERAL" 32768 0 || { echo "ERROR: gpt-oss-20b no cargó; sigo en modo online ('stack.sh agente' recupera el explorador)." >&2; exit 1; }
     touch "$OFFLINE_FLAG" 2>/dev/null && [ -f "$OFFLINE_FLAG" ] \
       || { echo "ERROR: no pude crear el marcador $OFFLINE_FLAG; sigo en modo online." >&2; exit 1; }
     _unlock; trap - EXIT INT TERM   # RAM lista: el daemon que arranca tras el kickstart no debe esperar el lock
@@ -421,14 +421,14 @@ case "$1" in
       # Careo Codex ronda 2: la vuelta también se verifica; nunca afirmar un estado no comprobado.
       rm -f "$OFFLINE_FLAG"
       if [ ! -f "$OFFLINE_FLAG" ] && _reinicia_litellm_en online >/dev/null 2>&1; then
-        echo "ERROR: LiteLLM no pasó a offline. Marcador retirado y LiteLLM de vuelta en modo online (verificado); Nex sigue cargado." >&2
+        echo "ERROR: LiteLLM no pasó a offline. Marcador retirado y LiteLLM de vuelta en modo online (verificado); gpt-oss-20b sigue cargado." >&2
       else
         echo "ERROR: LiteLLM no pasó a offline y la vuelta a online NO se pudo verificar: ESTADO INCIERTO." >&2
         echo "   Revisa: stack.sh status · log $LOG · y reintenta 'stack.sh online' u 'offline'." >&2
       fi
       exit 1
     fi
-    echo "Modo OFFLINE activo: Nex residente 32k · LiteLLM solo con alias locales ($CFG_OFFLINE)"
+    echo "Modo OFFLINE activo: gpt-oss-20b residente 32k · LiteLLM solo con alias locales ($CFG_OFFLINE)"
     echo "   opencode sin red: ~/llm-stack/bin/opencode-offline · salir: stack.sh online"
     ;;
   online)
@@ -437,7 +437,7 @@ case "$1" in
     [ -f "$OFFLINE_FLAG" ] && { echo "ERROR: no pude borrar el marcador $OFFLINE_FLAG; sigo en modo offline." >&2; exit 1; }
     _unlock; trap - EXIT INT TERM
     _reinicia_litellm_en online \
-      || { echo "ERROR: LiteLLM no sirve el modo online; no toco la RAM (Nex sigue residente)." >&2; exit 1; }
+      || { echo "ERROR: LiteLLM no sirve el modo online; no toco la RAM (gpt-oss-20b sigue residente)." >&2; exit 1; }
     echo "Modo online: LiteLLM con $CFG_ONLINE · vuelvo al perfil AGENTE"
     exec "$0" agente
     ;;
@@ -531,11 +531,11 @@ case "$1" in
       # desaloja nada: si hay voz o algo que impida cargarlo, LiteLLM arranca igual (local).
       if _lock 30; then
         if _loaded "$GENERAL"; then
-          echo "Modo offline: Nex ya cargado, no toco la RAM"
+          echo "Modo offline: gpt-oss-20b ya cargado, no toco la RAM"
         elif _voz_viva; then
-          echo "Modo offline: Voicebox activo, no cargo Nex"
+          echo "Modo offline: Voicebox activo, no cargo gpt-oss-20b"
         else
-          _cargar "$GENERAL" 32768 0 && echo "Modo offline en frío: Nex residente cargado"
+          _cargar "$GENERAL" 32768 0 && echo "Modo offline en frío: gpt-oss-20b residente cargado"
         fi
         _unlock; trap - EXIT INT TERM
       fi
