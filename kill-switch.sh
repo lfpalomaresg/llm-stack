@@ -12,6 +12,8 @@
 #     Las labores de Hermes son una plantilla (alma-labor@.service, disparada por alma-labor-<x>.timer): tras
 #     los timers se paran por patrón todas las instancias en marcha y se comprueba que no queda ninguna.
 #     `off` no las arranca (un solo disparo por timer) (22/12).
+#     Un timer monotónico (OnBootSec/OnUnitActiveSec) puede volver «active (elapsed)»: activo pero sin próxima
+#     ejecución. `off` arranca entonces UNA vez su .service (eso lo rearma) y lo comprueba; si no, PARCIAL (26/12).
 #     mia-soho-poda.timer NO se toca A PROPÓSITO (R8, 14/12): solo borra en local las copias de Soho
 #     de más de 72 h (`soho-sync.sh --solo-poda`, nunca llama a rclone); la retención no se pausa.
 # Disparo remoto (R8): kill-remoto.py (launchd, ntfy) ejecuta `kill-switch.sh on` ante «ALMA KILL ON»
@@ -46,7 +48,7 @@
 #   KILL_LAUNCHCTL (doble de launchctl en los tests), KILL_VPS_TIMERS (lista separada por espacios;
 #   vacía = no tocar timers ni, salvo que se den, las plantillas), KILL_VPS_PLANTILLAS (patrones
 #   `nombre@*.service`; vacía = no tocar), KILL_VPS_FLAG (ruta absoluta del flag en el VPS), KILL_VPS_STATE
-#   (registro del estado previo, ver arriba).
+#   (registro del estado previo, ver arriba), KILL_REARME_ESPERA (segundos de espera al rearme de un timer).
 # status sale !=0 si el estado es indeterminado (launchctl falla, VPS inaccesible, consulta fallida).
 set -u
 LABEL="${KILL_LABEL:-ai.hermes.gateway}"
@@ -67,6 +69,8 @@ VPS_FLAG="${KILL_VPS_FLAG:-/var/lib/alma/KILL}"
 VPS_STATE="${KILL_VPS_STATE:-$HOME/.hermes/kill-switch.vps-timers}"
 LOCK="${KILL_LOCK:-$HOME/.hermes/kill-switch.lock}"
 LOCK_ESPERA="${KILL_LOCK_ESPERA:-300}"
+REARME_ESPERA="${KILL_REARME_ESPERA:-10}"
+case "$REARME_ESPERA" in *[!0-9]*|????*) REARME_ESPERA=10 ;; esac   # solo 0-999: si no, `[ -ge ]` fallaría siempre (bucle)
 # ConnectTimeout limita el establecer la conexión; ServerAlive* corta una conexión colgada (~10s).
 SSH_OPTS="-o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=2"
 if [ "$VPS" = "1" ]; then AMBITO="Mac + VPS"; else AMBITO="Mac"; fi
@@ -225,6 +229,31 @@ vps_unidad_habilitada() {
     *[!a-z-]*) echo "?" ;;
     *) echo deshabilitado ;;
   esac
+}
+# ¿Tiene próxima ejecución un timer activo? armado|agotado|?  (`running` = su .service está corriendo ahora).
+vps_timer_armado() {
+  e="$(ssh_vps "systemctl show -p SubState --value $1" 2>/dev/null)" || { echo "?"; return; }
+  case "$e" in waiting|running) echo armado ;; elapsed) echo agotado ;; *) echo "?" ;; esac
+}
+# Rearma un timer agotado arrancando UNA vez su .service. --no-block: systemd recalcula el timer en cuanto
+# el .service arranca, sin esperar a que acabe. rc 0 solo si se COMPRUEBA que queda armado.
+rearma_timer() {
+  a="$(vps_timer_armado "$1")"
+  [ "$a" = "armado" ] && return 0
+  if [ "$a" = "?" ]; then echo "⚠ VPS: no pude consultar si $1 tiene próxima ejecución (no verificado)" >&2; return 1; fi
+  s="$(servicio_de "$1")"
+  if [ -z "$s" ]; then   # labores: off no las arranca
+    echo "⚠ VPS: $1 está activo pero SIN próxima ejecución, y off no arranca labores: revísalo a mano" >&2; return 1
+  fi
+  echo "(VPS: $1 sin próxima ejecución; arranco $s una vez para rearmarlo)"
+  vps_systemctl "start --no-block" "$s"
+  i=0
+  while [ "$(vps_timer_armado "$1")" != "armado" ]; do
+    if [ "$i" -ge "$REARME_ESPERA" ]; then
+      echo "⚠ VPS: $1 sigue SIN próxima ejecución tras arrancar $s (no volverá a dispararse solo)" >&2; return 1
+    fi
+    i=$((i+1)); sleep 1
+  done
 }
 # Instancias en marcha de una plantilla (un oneshot en marcha está `activating`): imprime sus nombres.
 # rc 2 = no pude consultar o listado irreconocible (nunca «ninguna»).
@@ -544,6 +573,7 @@ case "${1:-status}" in
       vps_systemctl enable $T_HAB
       vps_systemctl "enable --runtime" $T_HABRT   # lo que era hasta-reinicio, sigue siéndolo
       vps_systemctl start $T_ACT
+      [ "$DRY" = "1" ] && [ -n "$T_ACT" ] && echo "DRY: si un timer queda sin próxima ejecución, arrancaría su .service una vez"
     fi
     log "OFF — restauración solicitada ($AMBITO)"
     if [ "$DRY" = "1" ]; then echo "kill-switch OFF (dry) — ordenada la restauración ($AMBITO)"; exit 0; fi
@@ -580,7 +610,7 @@ case "${1:-status}" in
         fi
         for t in $T_ACT; do
           case "$(vps_unidad_estado "$t")" in
-            activo) ;;
+            activo) case "$t" in *.timer) rearma_timer "$t" || rc=1 ;; esac ;;
             inactivo) echo "⚠ VPS: la unidad $t NO está activa tras restaurar" >&2; rc=1 ;;
             *) echo "⚠ VPS: no pude consultar $t (no verificado)" >&2; rc=1 ;;
           esac

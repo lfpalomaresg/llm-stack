@@ -36,6 +36,8 @@ EOF
 # VPS: $V/hermes = contenedor arriba; $V/flag; $V/active/<u>; $V/enabled/<u>; $V/down (SSH 255);
 # $V/failon = subcadenas de comando que devuelven 255; $V/stuck/<u> = no para; $V/nostart/<u>.
 # $V/list-basura = list-units devuelve una línea con un estado desconocido.
+# $V/mono/<timer> = monotónico (OnBootSec+OnUnitActiveSec): al arrancarlo se queda en «elapsed», sin próxima
+# ejecución, hasta que su .service arranca; $V/norearme/<timer> = ni así. Los demás quedan en «waiting».
 # Las instancias de plantilla (alma-labor@x.service) en marcha son $V/active/<u> (oneshot: activating).
 V="$TMP/vps"; mkdir -p "$V/active" "$V/enabled" "$V/stuck" "$V/nostart"
 cat > "$TMP/fake-ssh" <<'EOF'
@@ -56,6 +58,8 @@ case "$cmd" in
   *"docker ps --format"*) [ -e "$V/hermes" ] && exit 0; exit 1 ;;
   "docker stop "*) [ -e "$V/stuck/hermes" ] || rm -f "$V/hermes"; exit 0 ;;
   "docker start "*) : > "$V/hermes"; exit 0 ;;
+  "systemctl show -p SubState --value "*) set -- $cmd
+    if [ ! -e "$V/active/$6" ]; then echo dead; elif [ -e "$V/elapsed/$6" ]; then echo elapsed; else echo waiting; fi; exit 0 ;;
   "systemctl is-active "*) set -- $cmd; [ -e "$V/active/$3" ] && echo active || echo inactive; exit 0 ;;
   "systemctl is-enabled "*) set -- $cmd
     if [ -e "$V/enabled/$3" ]; then echo enabled; elif [ -e "$V/enabled-rt/$3" ]; then echo enabled-runtime; else echo disabled; fi; exit 0 ;;
@@ -69,11 +73,16 @@ case "$cmd" in
   "sudo -n systemctl "*)
     set -f; set -- $cmd; set +f; verbo="$4"; shift 4; rt=""
     [ "${1:-}" = "--runtime" ] && { rt=1; shift; }
-    mkdir -p "$V/enabled-rt"
+    [ "${1:-}" = "--no-block" ] && shift
+    mkdir -p "$V/enabled-rt" "$V/elapsed"
     for u; do case "$verbo$rt" in
       stop) u="${u#\'}"; u="${u%\'}"   # el shell remoto quita las comillas; systemctl expande el patrón
             for f in "$V/active/"$u; do [ -e "$f" ] && { [ -e "$V/stuck/${f##*/}" ] || rm -f "$f"; }; done ;;
-      start) [ -e "$V/nostart/$u" ] || : > "$V/active/$u" ;;
+      start) [ -e "$V/nostart/$u" ] && continue
+             : > "$V/active/$u"
+             [ -e "$V/mono/$u" ] && : > "$V/elapsed/$u"
+             t="${u%.service}.timer"
+             [ "$t" != "$u.timer" ] && [ ! -e "$V/norearme/$t" ] && rm -f "$V/elapsed/$t" ;;
       enable) : > "$V/enabled/$u" ;;
       enable1) : > "$V/enabled-rt/$u" ;;
       disable) [ -e "$V/stuck/$u" ] || rm -f "$V/enabled/$u" ;;
@@ -638,5 +647,44 @@ done; ok
 # 45b) el simulacro enuncia la parada de las labores
 out=$(KILL_DRY_RUN=1 KILL_VPS=1 sh "$KS" on 2>&1)
 echo "$out" | grep -qF "systemctl stop 'alma-labor@*.service'" || fail "on dry deberia enunciar la parada de las labores ($out)"; ok
+
+# ===================== 26/12: temporizadores monotónicos sin próxima ejecución =====================
+# Con OnBootSec ya vencido y sin que su .service haya corrido, `systemctl start x.timer` deja el timer
+# «active (elapsed)»: is-active dice que sí y no vuelve a disparar (el puente estuvo 4 días parado).
+mono() { mkdir -p "$V/mono" "$V/norearme"; for u; do : > "$V/mono/$u"; done; }
+# 46) off arranca UNA vez el .service de los que quedan elapsed, y solo el de esos
+reset_estado; mono mia-soho-sync.timer; KILL_VPS=1 sh "$KS" on >/dev/null 2>&1; : > "$V/log"
+out=$(KILL_VPS=1 sh "$KS" off 2>&1); rc=$?
+[ "$rc" -eq 0 ] || fail "off que rearma el timer deberia salir 0 (rc=$rc, $out)"
+[ -e "$V/elapsed/mia-soho-sync.timer" ] && fail "off deja mia-soho-sync.timer sin próxima ejecución ($out)"
+[ "$(grep -c "systemctl start .*mia-soho-sync\.service" "$V/log")" = 1 ] || fail "off deberia arrancar mia-soho-sync.service una sola vez ($(cat "$V/log"))"
+grep -q "systemctl start .*alma-relevo\.service" "$V/log" && fail "off no debe arrancar el .service de un timer en waiting"; ok
+# 46b) si ni así se rearma: PARCIAL nombrándolo, y conserva el registro para reintentar
+reset_estado; mono mia-soho-sync.timer; : > "$V/norearme/mia-soho-sync.timer"; KILL_VPS=1 sh "$KS" on >/dev/null 2>&1
+out=$(KILL_REARME_ESPERA=1 KILL_VPS=1 sh "$KS" off 2>&1); rc=$?
+[ "$rc" -eq 1 ] || fail "off con un timer sin rearmar deberia salir 1 (rc=$rc, $out)"
+echo "$out" | grep -q "mia-soho-sync.timer.*próxima ejecución" || fail "off deberia nombrar el timer sin rearmar ($out)"
+echo "$out" | grep -q "VERIFICADO" && fail "off con un timer sin rearmar no puede decir VERIFICADO ($out)"
+[ -f "$KILL_VPS_STATE" ] || fail "off con un timer sin rearmar debe conservar el registro"; ok
+# 46b2) (careo r1 y r2) una espera no numérica o desmesurada no deja a off en bucle: usa la de serie (10 s)
+for raro in diez 99999999999999999999; do
+  reset_estado; mono mia-soho-sync.timer; : > "$V/norearme/mia-soho-sync.timer"; KILL_VPS=1 sh "$KS" on >/dev/null 2>&1
+  KILL_REARME_ESPERA=$raro KILL_VPS=1 sh "$KS" off >/dev/null 2>&1 & P=$!
+  i=0; while kill -0 "$P" 2>/dev/null && [ "$i" -lt 30 ]; do i=$((i+1)); sleep 1; done
+  kill -0 "$P" 2>/dev/null && { kill "$P"; fail "off con KILL_REARME_ESPERA=$raro se queda en bucle"; }; wait "$P"; rc=$?
+  [ "$rc" -eq 1 ] || fail "off con KILL_REARME_ESPERA=$raro deberia acabar PARCIAL (rc=$rc)"
+done; ok
+# 46c) «no pude consultar» la próxima ejecución != «rearmado», y no arranca nada a ciegas
+reset_estado; mono mia-soho-sync.timer; KILL_VPS=1 sh "$KS" on >/dev/null 2>&1; : > "$V/log"
+printf 'systemctl show\n' > "$V/failon"; out=$(KILL_VPS=1 sh "$KS" off 2>&1); rc=$?; rm -f "$V/failon"
+[ "$rc" -ne 0 ] || fail "off sin poder consultar la próxima ejecución no puede salir 0 ($out)"
+grep -q "systemctl start .*\.service" "$V/log" && fail "off no debe arrancar servicios sin saber el estado del timer"; ok
+# 46d) un timer de labor (plantilla) elapsed: off sigue sin arrancar labores; avisa y sale !=0
+reset_estado; mono alma-labor-cierre.timer; for d in active enabled; do : > "$V/$d/alma-labor-cierre.timer"; done
+KILL_VPS=1 sh "$KS" on >/dev/null 2>&1; : > "$V/log"
+out=$(KILL_VPS=1 sh "$KS" off 2>&1); rc=$?
+[ "$rc" -ne 0 ] || fail "off con una labor sin próxima ejecución no puede salir 0 ($out)"
+echo "$out" | grep -q "alma-labor-cierre.timer.*próxima ejecución" || fail "off deberia nombrar el timer de la labor ($out)"
+grep -qE "systemctl start .*alma-labor(@|-[a-z]+\.service)" "$V/log" && fail "off no debe arrancar labores ($(cat "$V/log"))"; ok
 
 echo "OK — $N/$N kill-switch"
